@@ -24,8 +24,7 @@ jobs:
           echo "SRC=$src"
           rsync -a --exclude='.git/' "$src"/ ./
           rm -f zeno-studio-separata-sorgente.zip
-          test -f gradlew
-          if [ -f .github/workflows/android.yml ]; then sed -i "s/v0\.3/v0.7.0-prova/g; s/Zeno Studio 0.3/Zeno Baby Studio 0.7.0-prova/g" .github/workflows/android.yml; cat .github/workflows/android.yml; fi
+          if [ -f .github/workflows/android.yml ]; then sed -i "s/0\.3\.0-prova/0.7.0-prova/g; s/0\.3\.0/0.7.0/g; s/Studio 0.7.0-prova/Zeno Baby Studio 0.7.0-prova/g; s/Zeno Zeno Baby/Zeno Baby/g" .github/workflows/android.yml; cat .github/workflows/android.yml; grep -q "v0.7.0-prova" .github/workflows/android.yml; grep -q "Zeno Baby Studio 0.7.0-prova" .github/workflows/android.yml; fi
           echo '== AUDIT versione/nome =='
           grep -R "0.7.0-prova" app/ --include='*.kts' --include='*.gradle'
           grep -RE "versionCode[ =]+7([^0-9]|$)" app/
@@ -47,13 +46,19 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
       - name: Test e assembleDebug
         run: |
           set -eux
-          chmod +x gradlew
-          ./gradlew test assembleDebug --stacktrace
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk /tmp/studio.apk
           ls -lh /tmp/studio.apk
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1); echo "AAPT=$AAPT"; "$AAPT" dump badging /tmp/studio.apk | tee /tmp/badging.txt
+          grep -q "versionName='0.7.0-prova'" /tmp/badging.txt
+          grep -q "versionCode='7'" /tmp/badging.txt
+          grep -q "application-label:'Zeno Baby Studio'" /tmp/badging.txt
+          grep -E "^application:.*icon=" /tmp/badging.txt
       - name: Commit su main, tag e release
         env:
           GH_TOKEN: ${{ github.token }}
