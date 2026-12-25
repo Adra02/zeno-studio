@@ -364,7 +364,7 @@ fun EditorScreen(
             Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 LAYER_NAMES.forEachIndexed { i, name ->
-                    Text(name + if (engine.layerMute[i]) " · muto" else "",
+                    Text(name + if (engine.mix.layerMute[i]) " · muto" else "",
                         color = if (selectedLayer == i) Color.Black else Color.White,
                         fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.clip(RoundedCornerShape(50))
