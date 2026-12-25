@@ -1,0 +1,49 @@
+name: Studio Android CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v0.2.0-prova']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Test e build APK Studio
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Verifica APK
+        run: |
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
+          test -n "$APK"
+          mkdir -p dist
+          cp "$APK" dist/studio.apk
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)
+          "$AAPT" dump badging dist/studio.apk > "$RUNNER_TEMP/badging.txt"
+          head -3 "$RUNNER_TEMP/badging.txt"
+          grep -q "versionName='0.2.0-prova'" "$RUNNER_TEMP/badging.txt"
+          ls -lh dist/studio.apk
+      - name: Carica artifact APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-apk
+          path: dist/studio.apk
+          if-no-files-found: error
+      - name: Pubblica release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Studio 0.2.0-prova
+          files: dist/studio.apk
+          fail_on_unmatched_files: true
