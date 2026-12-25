@@ -5,7 +5,7 @@ plugins {
 }
 android {
     namespace = "app.zeno.studio"
-    compileSdk = 34
+    compileSdk = 35
     defaultConfig {
         applicationId = "app.zeno.studio"
         minSdk = 26
