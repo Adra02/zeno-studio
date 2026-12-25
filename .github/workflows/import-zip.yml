@@ -1,7 +1,7 @@
-name: Importa ZIP e pubblica 0.7.0-prova
+name: Importa ZIP e pubblica 0.8.0-prova
 on:
   push:
-    paths: ['zeno-studio-separata-sorgente.zip', '.github/workflows/import-zip.yml']
+    paths: ['zeno-studio-separata-sorgente.zip']
   workflow_dispatch:
 permissions:
   contents: write
@@ -24,13 +24,15 @@ jobs:
           echo "SRC=$src"
           rsync -a --exclude='.git/' "$src"/ ./
           rm -f zeno-studio-separata-sorgente.zip
+          grep -RnE '^[[:space:]]*#' --include='*.kts' . || true
+          find . -name '*.kts' -not -path './.git/*' -exec sed -i -E 's|^([[:space:]]*)#|\1//|' {} +
           mkdir -p .github/workflows
           cat > .github/workflows/android.yml <<'YAML'
           name: Android CI
           on:
             push:
               branches: [main]
-              tags: ['v0.7.0-prova']
+              tags: ['v0.8.0-prova']
             pull_request:
             workflow_dispatch:
           permissions:
@@ -56,21 +58,21 @@ jobs:
                     name: studio-debug-apk
                     path: studio.apk
                 - name: Pubblica release
-                  if: startsWith(github.ref, 'refs/tags/v0.7.0-prova')
+                  if: startsWith(github.ref, 'refs/tags/v0.8.0-prova')
                   uses: softprops/action-gh-release@v2
                   with:
-                    name: Zeno Baby Studio 0.7.0-prova
+                    name: Zeno Baby Studio 0.8.0-prova
                     files: studio.apk
                     body: |
-                      APK debug di Zeno Baby Studio 0.7.0-prova.
+                      APK debug di Zeno Baby Studio 0.8.0-prova.
                       Selezione progetto da ZENO, scheda Pezzi.
           YAML
           cat .github/workflows/android.yml
-          grep -q "v0.7.0-prova" .github/workflows/android.yml
-          grep -q "Zeno Baby Studio 0.7.0-prova" .github/workflows/android.yml
+          grep -q "v0.8.0-prova" .github/workflows/android.yml
+          grep -q "Zeno Baby Studio 0.8.0-prova" .github/workflows/android.yml
           echo '== AUDIT versione/nome =='
-          grep -R "0.7.0-prova" app/ --include='*.kts' --include='*.gradle'
-          grep -RE "versionCode[ =]+7([^0-9]|$)" app/
+          grep -R "0.8.0-prova" app/ --include='*.kts' --include='*.gradle'
+          grep -RE "versionCode[ =]+8([^0-9]|$)" app/
           grep -R "Zeno Baby Studio" app/src/main/
           echo '== AUDIT icona =='
           find app/src/main/res -iname '*ic_launcher*' -print | tee /tmp/icons.txt
@@ -98,8 +100,8 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk /tmp/studio.apk
           ls -lh /tmp/studio.apk
           AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1); echo "AAPT=$AAPT"; "$AAPT" dump badging /tmp/studio.apk | tee /tmp/badging.txt
-          grep -q "versionName='0.7.0-prova'" /tmp/badging.txt
-          grep -q "versionCode='7'" /tmp/badging.txt
+          grep -q "versionName='0.8.0-prova'" /tmp/badging.txt
+          grep -q "versionCode='8'" /tmp/badging.txt
           grep -q "application-label:'Zeno Baby Studio'" /tmp/badging.txt
           grep -E "^application:.*icon=" /tmp/badging.txt
       - name: Commit su main, tag e release
@@ -112,7 +114,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git status --short
-          if git diff --cached --quiet; then echo 'Nessuna modifica da committare'; else git commit -m "Zeno Baby Studio 0.7.0-prova"; git push origin HEAD:main; fi
-          if git rev-parse v0.7.0-prova >/dev/null 2>&1; then echo 'Tag gia esistente'; else git tag v0.7.0-prova; git push origin v0.7.0-prova; fi
-          if gh release view v0.7.0-prova >/dev/null 2>&1; then gh release upload v0.7.0-prova /tmp/studio.apk --clobber; else gh release create v0.7.0-prova /tmp/studio.apk --title "Zeno Baby Studio 0.7.0-prova" --notes "Zeno Baby Studio 0.7.0-prova. Selezione progetto da ZENO, scheda Pezzi. APK debug: studio.apk"; fi
-          gh release view v0.7.0-prova
+          if git diff --cached --quiet; then echo 'Nessuna modifica da committare'; else git commit -m "Zeno Baby Studio 0.8.0-prova"; git push origin HEAD:main; fi
+          if git rev-parse v0.8.0-prova >/dev/null 2>&1; then echo 'Tag gia esistente'; else git tag v0.8.0-prova; git push origin v0.8.0-prova; fi
+          if gh release view v0.8.0-prova >/dev/null 2>&1; then gh release upload v0.8.0-prova /tmp/studio.apk --clobber; else gh release create v0.8.0-prova /tmp/studio.apk --title "Zeno Baby Studio 0.8.0-prova" --notes "Zeno Baby Studio 0.8.0-prova. Selezione progetto da ZENO, scheda Pezzi. APK debug: studio.apk"; fi
+          gh release view v0.8.0-prova
