@@ -31,7 +31,7 @@ jobs:
           python3 - <<'PY'
           import re, pathlib
           p = pathlib.Path('app/src/main/java/app/zeno/studio/Editor.kt')
-          s = p.read_text()
+          s = p.read_text().replace('engine.layerMute', 'engine.mix.layerMute')
           s2 = re.sub(r'if\s*\(\s*!?\s*layerMute\[([^\]]+)\]\s*\)', r'if (engine.mix.layerMute[\1] == true)', s)
           s2 = re.sub(r'(?<![\w.])layerMute\[', 'engine.mix.layerMute[', s2)
           s2 = re.sub(r'if\s*\(\s*(engine\.mix\.layerMute\[[^\]]+\])\s*\)', r'if (\1 == true)', s2)
