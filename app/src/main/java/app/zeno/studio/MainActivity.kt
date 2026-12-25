@@ -54,7 +54,7 @@ import kotlin.math.max
 
 private val Bg = Color(0xFF000000)
 private val Panel = Color(0xFF1C1C1E)
-private val Blue = Color(0xFF2E7CF6)
+private val Blue = Color(0xFFC7CCD4) // argento ZENO
 private val Red = Color(0xFFE5484D)
 private val Grey = Color(0xFF9A9AA0)
 
@@ -422,7 +422,7 @@ fun HomeScreen(
             color = Grey, fontSize = 15.sp)
         Spacer(Modifier.height(20.dp))
         Button(onClick = onChooseFromZeno, Modifier.fillMaxWidth().height(54.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Blue)) {
+            colors = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.Black)) {
             Text("Scegli progetto da ZENO", fontSize = 16.sp)
         }
         Spacer(Modifier.height(10.dp))

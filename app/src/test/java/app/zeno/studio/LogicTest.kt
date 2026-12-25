@@ -378,6 +378,15 @@ class LogicTest {
             testo.toByteArray(Charsets.UTF_16)))
     }
 
+    @Test fun pezzoCortoSelezionabileAncheTocandoVicino() {
+        val sr = Logic.SAMPLE_RATE
+        val segments = listOf(Logic.Segment(sr * 2L, sr * 3L))
+        assertEquals(segments[0],
+            Logic.segmentNear(segments, sr * 3L + sr / 2, sr.toLong()))
+        assertEquals(null,
+            Logic.segmentNear(segments, sr * 6L, sr.toLong()))
+    }
+
     @Test fun takeSilenziosoRiconosciuto() {
         // Il callback scarta il take a picco zero senza sovrascrivere
         // la voce buona sotto il punch-in: qui la base resta intatta.

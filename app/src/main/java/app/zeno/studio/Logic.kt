@@ -306,6 +306,25 @@ object Logic {
     fun segmentAt(segments: List<Segment>, frame: Long): Segment? =
         segments.firstOrNull { frame >= it.start && frame < it.end }
 
+    /** Tocco vicino a un pezzo corto: lo seleziona lo stesso, senza
+     * dover centrare il campione esatto con il dito. */
+    fun segmentNear(segments: List<Segment>, frame: Long,
+                    toleranceFrames: Long): Segment? =
+        segmentAt(segments, frame) ?: segments.minByOrNull {
+            when {
+                frame < it.start -> it.start - frame
+                frame >= it.end -> frame - it.end + 1
+                else -> 0L
+            }
+        }?.takeIf {
+            val distance = when {
+                frame < it.start -> it.start - frame
+                frame >= it.end -> frame - it.end + 1
+                else -> 0L
+            }
+            distance <= toleranceFrames.coerceAtLeast(0L)
+        }
+
     /**
      * Elimina SOLO quel pezzo: azzera i suoi campioni, tutto il resto
      * (prima e dopo) resta identico e al suo posto sul beat.

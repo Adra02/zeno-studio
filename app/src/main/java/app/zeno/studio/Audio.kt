@@ -458,8 +458,10 @@ class AudioEngine(context: Context) {
     /** Progetto aperto nell'editor: le operazioni async vecchie non
      *  devono mai toccare beat/layer del progetto nuovo. */
     @Volatile var activeProjectId: String? = null
-    /** True mentre il take appena fermato viene unito/salvato su IO. */
-    @Volatile var takeSaving: Boolean = false
+    /** Take in salvataggio: il prossimo record può partire subito,
+     * i salvataggi restano in coda senza bloccare start/stop. */
+    @Volatile var pendingTakeSaves: Int = 0
+    val takeSaving: Boolean get() = pendingTakeSaves > 0
     val mix = MixSettings()
     @Volatile var beat: BeatPcm? = null
     val layers = arrayOfNulls<ShortArray>(Logic.LAYERS)
@@ -812,7 +814,7 @@ class AudioEngine(context: Context) {
      * partono insieme alla scadenza. Ritorna false se microfono assente.
      */
     fun startRecording(layer: Int, endFrame: Long = Long.MAX_VALUE): Boolean {
-        if (recording || recordBusy || takeSaving) return false
+        if (recording || recordBusy) return false
         if (layer !in 0 until Logic.LAYERS) return false
         val minBuf = AudioRecord.getMinBufferSize(Logic.SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -872,7 +874,7 @@ class AudioEngine(context: Context) {
         val stoppedCb = onRecordingStopped
         val checkpointCb = onCheckpoint
         recordBusy = true
-        takeSaving = true // dall'inizio: import/back aspettano il salvataggio
+        pendingTakeSaves++ // import/back aspettano, record no
         recording = true
         warmUp()
         val session = recordSession.incrementAndGet()
@@ -1049,7 +1051,7 @@ class AudioEngine(context: Context) {
                 countInDeadlineNanos = 0L
                 pause()
             }
-            takeSaving = stoppedCb != null
+            if (stoppedCb == null && pendingTakeSaves > 0) pendingTakeSaves--
             try {
                 stoppedCb?.invoke(layer, punchFrame,
                     captured.copyOf(capturedSize))
@@ -1061,14 +1063,13 @@ class AudioEngine(context: Context) {
 
     /** Non bloccante: merge/salvataggio avvengono nella callback su IO. */
     fun stopRecording() {
-        val countingIn = recording &&
-            System.nanoTime() < countInDeadlineNanos
         recording = false
+        // Beat fermo SUBITO al tocco, anche fuori dal conto: niente
+        // coda audio mentre il take si salva in background.
+        pause()
         // Sblocca una read() ferma: lo stop chiude subito, il take
         // catturato fin qui si salva comunque nella callback.
         runCatching { currentRecorder?.stop() }
-        // Stop nel conto: annulla subito anche la partenza programmata.
-        if (countingIn) pause()
     }
 
     /**
