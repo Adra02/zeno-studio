@@ -1,7 +1,7 @@
 name: Importa ZIP e pubblica 0.7.0-prova
 on:
   push:
-    paths: ['zeno-studio-separata-sorgente.zip']
+    paths: ['zeno-studio-separata-sorgente.zip', '.github/workflows/import-zip.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -19,10 +19,12 @@ jobs:
           mkdir -p /tmp/import
           unzip -o zeno-studio-separata-sorgente.zip -d /tmp/import
           ls -la /tmp/import
-          if [ -f /tmp/import/gradlew ]; then src=/tmp/import; else d=$(find /tmp/import -maxdepth 3 -name gradlew -print -quit); test -n "$d"; src=$(dirname "$d"); fi
+          find /tmp/import -maxdepth 3 -type f | sort | head -n 200
+          if [ -f /tmp/import/settings.gradle.kts ] || [ -f /tmp/import/settings.gradle ]; then src=/tmp/import; else d=$(find /tmp/import -maxdepth 3 \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit); test -n "$d"; src=$(dirname "$d"); fi
           echo "SRC=$src"
           rsync -a --exclude='.git/' "$src"/ ./
           rm -f zeno-studio-separata-sorgente.zip
+          test -f gradlew
           if [ -f .github/workflows/android.yml ]; then sed -i "s/v0\.3/v0.7.0-prova/g; s/Zeno Studio 0.3/Zeno Baby Studio 0.7.0-prova/g" .github/workflows/android.yml; cat .github/workflows/android.yml; fi
           echo '== AUDIT versione/nome =='
           grep -R "0.7.0-prova" app/ --include='*.kts' --include='*.gradle'
@@ -32,6 +34,7 @@ jobs:
           find app/src/main/res -iname '*ic_launcher*' -print | tee /tmp/icons.txt
           test -s /tmp/icons.txt
           grep -R "ic_launcher" app/src/main/AndroidManifest.xml
+          ls -la branding/ 2>/dev/null || true
           echo '== AUDIT selezione ZENO e Pezzi =='
           grep -R "Scegli progetto" app/src/main/
           grep -R "ZENO" app/src/main/ | head -n 80
