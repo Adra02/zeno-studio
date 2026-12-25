@@ -1,0 +1,53 @@
+name: Importa ZIP sorgente
+on:
+  push:
+    paths: ['zeno-studio-separata-sorgente.zip']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  importa:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Estrai ZIP e sostituisci sorgente
+        env:
+          ZIP: zeno-studio-separata-sorgente.zip
+          VERSIONE: '0.3.0'
+          TAG: 'v0.3.0-prova'
+        run: |
+          set -euo pipefail
+          test -f "$ZIP"
+          unzip -l "$ZIP" | head -n 120
+          rm -rf /tmp/import && mkdir -p /tmp/import
+          unzip -q "$ZIP" -d /tmp/import
+          rm -rf /tmp/import/__MACOSX
+          find /tmp/import -name .DS_Store -delete
+          SRC=/tmp/import
+          if [ ! -f "$SRC/settings.gradle" ] && [ ! -f "$SRC/settings.gradle.kts" ]; then
+            count=$(find /tmp/import -mindepth 1 -maxdepth 1 -type d | wc -l)
+            files=$(find /tmp/import -mindepth 1 -maxdepth 1 -type f | wc -l)
+            if [ "$count" -eq 1 ] && [ "$files" -eq 0 ]; then SRC=$(find /tmp/import -mindepth 1 -maxdepth 1 -type d); fi
+          fi
+          echo "Sorgente: $SRC"
+          ls -la "$SRC"
+          test -f "$SRC/.github/workflows/android.yml"
+          grep -F "$TAG" "$SRC/.github/workflows/android.yml"
+          grep -R -F "$VERSIONE" "$SRC" --exclude-dir=.git | head -n 20
+          if [ -f ci/debug.keystore ]; then cp ci/debug.keystore /tmp/debug.keystore.bak; fi
+          rsync -a --delete --exclude=.git --exclude="$ZIP" --exclude=.github/workflows/import-zip.yml "$SRC"/ ./
+          rm -f "$ZIP" .github/workflows/import-zip.yml
+          if [ ! -f ci/debug.keystore ] && [ -f /tmp/debug.keystore.bak ]; then mkdir -p ci && cp /tmp/debug.keystore.bak ci/debug.keystore && echo "keystore preservata"; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "Studio 0.3.0: sorgente da ZIP"
+          git push origin HEAD:main
+      - name: Avvia build Android
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run android.yml --ref main
