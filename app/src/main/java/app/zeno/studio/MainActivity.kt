@@ -1,179 +1,233 @@
 package app.zeno.studio
 
-import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import kotlinx.coroutines.*
-import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.max
 
 private val Bg = Color(0xFF000000)
 private val Panel = Color(0xFF1C1C1E)
-private val Panel2 = Color(0xFF2C2C2E)
 private val Blue = Color(0xFF2E7CF6)
 private val Red = Color(0xFFE5484D)
 private val Grey = Color(0xFF9A9AA0)
-private val Lime = Color(0xFFB7F04A)
-
-val LAYER_NAMES = listOf("Voce 1 · Lead", "Voce 2 · Doppia", "Voce 3 · Sporche", "Voce 4 · Armonia")
 
 class MainActivity : ComponentActivity() {
-    private var initialProjectId: String? = null
-    private var importError: String = ""
+    // Import in arrivo (avvio o onNewIntent con app già aperta, es. da ZENO):
+    // consumato una sola volta da StudioApp su IO.
+    private val importRequest = mutableStateOf<Pair<Int, Intent>?>(null)
+    private var importCounter = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val store = ProjectStore(this)
-        runCatching { handleImportIntent(store, intent) }
-            .onFailure { importError = "Import non riuscito: ${it.message}" }
+        queueImport(intent)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
-                background = Bg, surface = Panel, primary = Blue, onBackground = Color.White,
+                background = Bg, surface = Panel, primary = Blue,
+                onBackground = Color.White,
             )) {
                 Surface(Modifier.fillMaxSize(), color = Bg) {
-                    StudioApp(store, initialProjectId, importError)
+                    StudioApp(store, importRequest)
                 }
             }
         }
     }
 
-    private fun handleImportIntent(store: ProjectStore, intent: Intent?) {
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        queueImport(intent)
+    }
+
+    private fun queueImport(intent: Intent?) {
         if (intent == null) return
-        val uris = mutableListOf<Uri>()
-        when (intent.action) {
-            Intent.ACTION_SEND -> {
-                @Suppress("DEPRECATION")
-                (intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { uris += it }
-                intent.getStringExtra(Intent.EXTRA_TEXT)?.let { text ->
-                    if (text.isNotBlank()) {
-                        val p = store.create(text.lines().first().take(60))
-                        p.lyrics = text; store.save(p, FxParams())
-                        initialProjectId = p.id; return
-                    }
-                }
-            }
-            Intent.ACTION_SEND_MULTIPLE -> {
-                @Suppress("DEPRECATION")
-                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris += it }
-            }
-            Intent.ACTION_VIEW -> intent.data?.let { uris += it }
-            else -> return
+        if (intent.action in listOf(Intent.ACTION_SEND,
+                Intent.ACTION_SEND_MULTIPLE, Intent.ACTION_VIEW)) {
+            importRequest.value = ++importCounter to Intent(intent)
+            // Consumato: una rotazione/ripristino non deve reimportare.
+            setIntent(Intent(Intent.ACTION_MAIN))
         }
-        if (uris.isEmpty()) return
-        val zip = uris.firstOrNull {
-            store.displayName(it).lowercase().endsWith(".zip") ||
-                (contentResolver.getType(it) ?: "").contains("zip")
-        }
-        if (zip != null) { initialProjectId = store.importZip(zip).id; return }
-        val p = store.create("Importato")
-        for (uri in uris) {
-            val name = store.displayName(uri)
-            val type = contentResolver.getType(uri) ?: ""
-            when {
-                name.lowercase().endsWith(".txt") || type.startsWith("text/") -> {
-                    p.lyrics = store.readTextUri(uri)
-                    p.title = p.lyrics.lines().firstOrNull { it.isNotBlank() }?.trim()?.take(60) ?: p.title
-                }
-                store.isAudioName(name) || type.startsWith("audio/") -> {
-                    store.copyUriTo(uri, store.beatFile(p.id)); p.beatName = name
-                }
-            }
-        }
-        store.save(p, FxParams())
-        initialProjectId = p.id
     }
 }
 
+/** Estrae uri/testo/titolo da un intent di condivisione. */
+fun sharedParts(intent: Intent): Triple<List<Uri>, String?, String?> {
+    val uris = mutableListOf<Uri>()
+    when (intent.action) {
+        Intent.ACTION_SEND -> {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris += it }
+        }
+        Intent.ACTION_SEND_MULTIPLE -> {
+            @Suppress("DEPRECATION")
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris += it }
+        }
+        Intent.ACTION_VIEW -> intent.data?.let { uris += it }
+    }
+    return Triple(uris, intent.getStringExtra(Intent.EXTRA_TEXT),
+        intent.getStringExtra(Intent.EXTRA_SUBJECT))
+}
+
 @Composable
-fun StudioApp(store: ProjectStore, initialProjectId: String?, importError: String) {
+fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
     val context = LocalContext.current
     val engine = remember { AudioEngine(context) }
-    var projects by remember { mutableStateOf(store.list()) }
-    var openId by remember { mutableStateOf(initialProjectId) }
-    var message by remember { mutableStateOf(importError) }
-    val scope = rememberCoroutineScope()
+    // Scope a livello app: import/export/salvataggio take sopravvivono
+    // all'uscita dall'editor, mai lavoro pesante sul main thread.
+    val appScope = rememberCoroutineScope()
+    var projects by remember { mutableStateOf<List<StudioProject>>(emptyList()) }
+    var openProject by remember { mutableStateOf<StudioProject?>(null) }
+    var message by remember { mutableStateOf("") }
 
-    fun refresh() { projects = store.list() }
-
-    val zipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            message = "Importo progetto…"
-            runCatching { withContext(Dispatchers.IO) { store.importZip(uri) } }
-                .onSuccess { refresh(); openId = it.id; message = "" }
-                .onFailure { message = "Import non riuscito: ${it.message}" }
+    fun refresh() {
+        appScope.launch(Dispatchers.IO) {
+            val list = store.list()
+            withContext(Dispatchers.Main) { projects = list }
         }
     }
+    LaunchedEffect(Unit) { refresh() }
 
-    val current = openId?.let { id -> projects.firstOrNull { it.id == id } ?: store.load(id) }
+    // Progetto automatico da ZENO/condivisione: copia su IO, poi si apre.
+    val pendingImport = importRequest.value
+    LaunchedEffect(pendingImport?.first) {
+        val intent = pendingImport?.second ?: return@LaunchedEffect
+        val (uris, text, subject) = sharedParts(intent)
+        if (uris.isEmpty() && text.isNullOrBlank()) return@LaunchedEffect
+        message = "Importo progetto…"
+        runCatching {
+            withContext(Dispatchers.IO) { store.importShared(uris, text, subject) }
+        }.onSuccess { imported ->
+            // Se stava registrando: chiude e salva il take prima di aprire
+            // il nuovo progetto, così niente take persi o mescolati.
+            if (engine.recording) {
+                engine.stopRecording()
+                withContext(Dispatchers.IO) {
+                    while (engine.recording) Thread.sleep(80)
+                    Thread.sleep(400)
+                }
+            }
+            engine.stopAll(); refresh(); openProject = imported; message = ""
+        }.onFailure { message = "Import non riuscito: ${it.message}" }
+    }
+
+    // Percorso principale: si sceglie DENTRO ZENO, mai dai file del telefono.
+    fun chooseFromZeno() {
+        val intent = Intent("app.zeno.action.SCEGLI_PROGETTO_PER_STUDIO").apply {
+            setPackage("app.sedici.rap")
+            addCategory(Intent.CATEGORY_DEFAULT)
+        }
+        runCatching { context.startActivity(intent) }
+            .onFailure {
+                message = if (it is ActivityNotFoundException)
+                    "Apri/aggiorna ZENO: serve la versione con la lista progetti per Studio."
+                else "Non riesco ad aprire ZENO: ${it.message}"
+            }
+    }
+
+    val current = openProject
     if (current == null) {
         HomeScreen(
             projects = projects, message = message,
-            onNew = { val p = store.create(); refresh(); openId = p.id },
-            onImportZip = { zipLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
-            onOpen = { openId = it },
-            onDelete = { store.delete(it); refresh() },
+            onNew = {
+                appScope.launch(Dispatchers.IO) {
+                    val p = store.create()
+                    withContext(Dispatchers.Main) { refresh(); openProject = p }
+                }
+            },
+            onChooseFromZeno = { chooseFromZeno() },
+            onOpen = { id -> openProject = projects.firstOrNull { it.id == id } },
+            onDelete = { id ->
+                appScope.launch(Dispatchers.IO) {
+                    store.delete(id)
+                    withContext(Dispatchers.Main) { refresh() }
+                }
+            },
         )
     } else {
-        EditorScreen(store, engine, current, onBack = {
-            engine.stopAll(); refresh(); openId = null
-        })
+        key(current.id) {
+            EditorScreen(store, engine, current, appScope, onBack = {
+                engine.stopAll(); refresh(); openProject = null
+            })
+        }
     }
 }
 
 @Composable
 fun HomeScreen(
     projects: List<StudioProject>, message: String,
-    onNew: () -> Unit, onImportZip: () -> Unit,
+    onNew: () -> Unit, onChooseFromZeno: () -> Unit,
     onOpen: (String) -> Unit, onDelete: (String) -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(20.dp)) {
         Spacer(Modifier.height(24.dp))
         Text("Studio", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
-        Text("Registra sul beat. Tutto manuale.", color = Grey, fontSize = 15.sp)
+        Text("Registra sul beat. Tutto manuale, nessun account.",
+            color = Grey, fontSize = 15.sp)
         Spacer(Modifier.height(20.dp))
-        Button(onClick = onImportZip, Modifier.fillMaxWidth().height(54.dp),
+        Button(onClick = onChooseFromZeno, Modifier.fillMaxWidth().height(54.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Blue)) {
-            Text("Importa progetto ZENO (zip testo + beat)", fontSize = 16.sp)
+            Text("Scegli progetto da ZENO", fontSize = 16.sp)
         }
         Spacer(Modifier.height(10.dp))
         OutlinedButton(onClick = onNew, Modifier.fillMaxWidth().height(54.dp)) {
             Text("Nuovo progetto", color = Color.White, fontSize = 16.sp)
         }
         Text(
-            "ZENO tiene i progetti privati: Android non lascia leggerli da un'altra app. " +
-                "Importa lo zip, oppure dentro il progetto metti testo e beat separati.",
+            "Si apre la lista progetti dentro ZENO: scegli lì e torni qui " +
+                "con testo e beat automatici.",
             color = Grey, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp),
         )
-        if (message.isNotBlank()) Text(message, color = Red, modifier = Modifier.padding(top = 10.dp))
+        if (message.isNotBlank()) {
+            Text(message, color = if (message.startsWith("Importo")) Grey else Red,
+                modifier = Modifier.padding(top = 10.dp))
+        }
         Spacer(Modifier.height(18.dp))
-        Text("I tuoi progetti", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Text("I tuoi progetti", color = Color.White, fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold)
         LazyColumn(Modifier.weight(1f)) {
             items(projects, key = { it.id }) { p ->
                 var confirmDelete by remember(p.id) { mutableStateOf(false) }
@@ -186,19 +240,21 @@ fun HomeScreen(
                     Column(Modifier.weight(1f)) {
                         Text(p.title, color = Color.White, fontSize = 17.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            listOfNotNull(
-                                p.beatName.takeIf { it.isNotBlank() },
-                                p.lyrics.lines().drop(1).firstOrNull { it.isNotBlank() },
-                            ).joinToString(" · ").ifBlank { "Vuoto" },
+                        Text(p.beatName.ifBlank { "Nessun beat" },
                             color = Grey, fontSize = 13.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                            overflow = TextOverflow.Ellipsis)
                     }
                     if (confirmDelete) {
-                        TextButton(onClick = { onDelete(p.id) }) { Text("Elimina", color = Red) }
+                        TextButton(onClick = { confirmDelete = false }) {
+                            Text("Annulla", color = Grey)
+                        }
+                        TextButton(onClick = { onDelete(p.id) }) {
+                            Text("Elimina", color = Red)
+                        }
                     } else {
-                        TextButton(onClick = { confirmDelete = true }) { Text("✕", color = Grey) }
+                        TextButton(onClick = { confirmDelete = true }) {
+                            Text("✕", color = Grey)
+                        }
                     }
                 }
             }

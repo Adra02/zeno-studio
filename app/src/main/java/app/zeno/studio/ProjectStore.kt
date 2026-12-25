@@ -5,16 +5,14 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
 import java.util.Properties
+import java.util.concurrent.Executors
 import java.util.zip.ZipInputStream
-import kotlin.math.max
 
 /**
- * Progetti locali dell'app separata.
- * NOTA ZENO: ZENO 3.1.19 tiene testo in filesDir/zeno-data/projects/<id>/
- * blocco-note.txt e beat in filesDir/beat/<id>/ + prefs "zeno-beat-<id>".
- * Android vieta a un'altra app di leggere quei file privati: import diretto
- * impossibile senza modificare ZENO. Qui: import zip (testo+beat), import
- * testo e beat separati, e ricezione da Condividi (SEND/SEND_MULTIPLE).
+ * Progetti locali, nessun account, nessuna rete.
+ * Import automatico da ZENO ("Apri in Studio": SEND_MULTIPLE testo+beat),
+ * zip testo+beat, file separati, Condividi.
+ * Salvataggi su executor singolo: mai blocchi sul main thread, mai gare.
  */
 data class StudioProject(
     val id: String,
@@ -26,101 +24,158 @@ data class StudioProject(
 
 class ProjectStore(private val context: Context) {
     private val base = File(context.filesDir, "projects").apply { mkdirs() }
+    private val saveExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "studio-save").apply { isDaemon = true }
+    }
 
     fun dir(id: String) = File(base, id).apply { mkdirs() }
     fun beatFile(id: String) = File(dir(id), "beat.bin")
     fun layerFile(id: String, layer: Int) = File(dir(id), "layer$layer.wav")
     fun layerBackup(id: String, layer: Int) = File(dir(id), "layer$layer.bak.wav")
+    private fun undoMarker(id: String, layer: Int) = File(dir(id), "layer$layer.undo")
 
+    /** Lista leggera: solo meta, il testo si carica aprendo il progetto. */
     fun list(): List<StudioProject> =
-        base.listFiles()?.filter { it.isDirectory }?.mapNotNull { load(it.name) }
+        base.listFiles()?.filter { it.isDirectory }?.mapNotNull { loadMeta(it.name) }
             ?.sortedByDescending { it.updatedAt } ?: emptyList()
 
     fun create(title: String = "Nuova traccia"): StudioProject {
         val id = "s" + System.currentTimeMillis().toString(36) +
             (0..9999).random().toString().padStart(4, '0')
         val p = StudioProject(id, title)
-        save(p, FxParams())
+        save(p, MixSettings())
         return p
     }
 
-    fun load(id: String): StudioProject? {
-        val d = File(base, id)
-        if (!d.isDirectory) return null
+    private fun readMeta(id: String): Properties {
         val meta = Properties()
-        val mf = File(d, "meta.properties")
+        val mf = File(File(base, id), "meta.properties")
         if (mf.isFile) runCatching { mf.inputStream().use { meta.load(it) } }
-        val lyrics = runCatching { File(d, "lyrics.txt").readText(Charsets.UTF_8) }.getOrDefault("")
+        return meta
+    }
+
+    fun loadMeta(id: String): StudioProject? {
+        if (!File(base, id).isDirectory) return null
+        val meta = readMeta(id)
         return StudioProject(
             id = id,
             title = meta.getProperty("title", "Traccia"),
-            lyrics = lyrics,
             beatName = meta.getProperty("beatName", ""),
             updatedAt = meta.getProperty("updatedAt", "0").toLongOrNull() ?: 0L,
         )
     }
 
-    fun save(p: StudioProject, params: FxParams) {
+    /** Progetto completo col testo. Chiamare da IO. */
+    fun load(id: String): StudioProject? {
+        val p = loadMeta(id) ?: return null
+        p.lyrics = runCatching {
+            File(File(base, id), "lyrics.txt").readText(Charsets.UTF_8)
+        }.getOrDefault("")
+        return p
+    }
+
+    /** Scrittura sincrona: solo da thread IO/executor, mai dal main. */
+    fun save(p: StudioProject, mix: MixSettings) {
         val d = dir(p.id)
-        File(d, "lyrics.txt").writeText(p.lyrics, Charsets.UTF_8)
+        val tmp = File(d, "lyrics.txt.tmp")
+        tmp.writeText(p.lyrics, Charsets.UTF_8)
+        if (!tmp.renameTo(File(d, "lyrics.txt"))) {
+            tmp.copyTo(File(d, "lyrics.txt"), overwrite = true); tmp.delete()
+        }
         val meta = Properties()
         meta.setProperty("title", p.title)
         meta.setProperty("beatName", p.beatName)
         meta.setProperty("updatedAt", System.currentTimeMillis().toString())
-        meta.setProperty("autotuneOn", params.autotuneOn.toString())
-        meta.setProperty("amount", params.amount.toString())
-        meta.setProperty("retuneMs", params.retuneMs.toString())
-        meta.setProperty("keyRoot", params.keyRoot.toString())
-        meta.setProperty("scale", params.scale.name)
-        meta.setProperty("gate", params.gate.toString())
-        meta.setProperty("saturation", params.saturation.toString())
-        meta.setProperty("comp", params.comp.toString())
-        meta.setProperty("eqLow", params.eqLow.toString())
-        meta.setProperty("eqMid", params.eqMid.toString())
-        meta.setProperty("eqHigh", params.eqHigh.toString())
-        meta.setProperty("deesser", params.deesser.toString())
-        meta.setProperty("echoMix", params.echoMix.toString())
-        meta.setProperty("echoMs", params.echoMs.toString())
-        meta.setProperty("reverbMix", params.reverbMix.toString())
-        meta.setProperty("voiceVol", params.voiceVol.toString())
-        meta.setProperty("beatVol", params.beatVol.toString())
-        File(d, "meta.properties").outputStream().use { meta.store(it, "studio") }
+        meta.setProperty("beatVol", mix.beatVol.toString())
+        for (i in 0 until Logic.LAYERS) {
+            meta.setProperty("layerVol$i", mix.layerVol[i].toString())
+            meta.setProperty("layerMute$i", mix.layerMute[i].toString())
+        }
+        meta.setProperty("monitorOn", mix.monitorOn.toString())
+        meta.setProperty("monitorVol", mix.monitorVol.toString())
+        meta.setProperty("countIn", mix.countIn.toString())
+        meta.setProperty("selectedLayer", mix.selectedLayer.toString())
+        val mtmp = File(d, "meta.properties.tmp")
+        mtmp.outputStream().use { meta.store(it, "studio") }
+        if (!mtmp.renameTo(File(d, "meta.properties"))) {
+            mtmp.copyTo(File(d, "meta.properties"), overwrite = true); mtmp.delete()
+        }
     }
 
-    fun loadParams(id: String, into: FxParams) {
-        val mf = File(dir(id), "meta.properties")
-        if (!mf.isFile) return
-        val meta = Properties()
-        runCatching { mf.inputStream().use { meta.load(it) } }.getOrElse { return }
+    /** Autosave: accodato, il main thread non aspetta mai. */
+    fun saveAsync(p: StudioProject, mix: MixSettings) {
+        val snapshot = StudioProject(p.id, p.title, p.lyrics, p.beatName)
+        val mixCopy = MixSettings().apply { copyFrom(mix) }
+        saveExecutor.execute { runCatching { save(snapshot, mixCopy) } }
+    }
+
+    fun loadMix(id: String, into: MixSettings) {
+        val meta = readMeta(id)
         fun f(k: String, cur: Float) = meta.getProperty(k)?.toFloatOrNull() ?: cur
-        into.autotuneOn = meta.getProperty("autotuneOn")?.toBooleanStrictOrNull() ?: into.autotuneOn
-        into.amount = f("amount", into.amount)
-        into.retuneMs = f("retuneMs", into.retuneMs)
-        into.keyRoot = meta.getProperty("keyRoot")?.toIntOrNull()?.coerceIn(0, 11) ?: into.keyRoot
-        into.scale = runCatching { Scale.valueOf(meta.getProperty("scale", "MINOR")) }.getOrDefault(Scale.MINOR)
-        into.gate = f("gate", into.gate); into.saturation = f("saturation", into.saturation)
-        into.comp = f("comp", into.comp); into.eqLow = f("eqLow", into.eqLow)
-        into.eqMid = f("eqMid", into.eqMid); into.eqHigh = f("eqHigh", into.eqHigh)
-        into.deesser = f("deesser", into.deesser); into.echoMix = f("echoMix", into.echoMix)
-        into.echoMs = f("echoMs", into.echoMs); into.reverbMix = f("reverbMix", into.reverbMix)
-        into.voiceVol = f("voiceVol", into.voiceVol); into.beatVol = f("beatVol", into.beatVol)
+        into.beatVol = f("beatVol", into.beatVol)
+        for (i in 0 until Logic.LAYERS) {
+            into.layerVol[i] = f("layerVol$i", into.layerVol[i])
+            into.layerMute[i] = meta.getProperty("layerMute$i")
+                ?.toBooleanStrictOrNull() ?: into.layerMute[i]
+        }
+        into.monitorOn = meta.getProperty("monitorOn")?.toBooleanStrictOrNull()
+            ?: into.monitorOn
+        into.monitorVol = f("monitorVol", into.monitorVol)
+        into.countIn = meta.getProperty("countIn")?.toBooleanStrictOrNull() ?: into.countIn
+        into.selectedLayer = meta.getProperty("selectedLayer")?.toIntOrNull()
+            ?.coerceIn(0, Logic.LAYERS - 1) ?: into.selectedLayer
     }
 
     fun delete(id: String) { runCatching { File(base, id).deleteRecursively() } }
 
+    // --- Annulla take: backup del layer prima dell'ultimo take/elimina ---
+    fun hasUndo(id: String, layer: Int): Boolean = undoMarker(id, layer).isFile
+
+    /** Da chiamare su IO prima di sovrascrivere/eliminare un layer. */
+    fun stashUndo(id: String, layer: Int, previous: ShortArray?) {
+        if (previous != null && previous.isNotEmpty()) {
+            Wav.writeMono(layerBackup(id, layer), previous)
+            undoMarker(id, layer).writeText("file")
+        } else {
+            layerBackup(id, layer).delete()
+            undoMarker(id, layer).writeText("empty")
+        }
+    }
+
+    /** Ripristina il layer com'era prima dell'ultimo take. Solo IO. */
+    fun applyUndo(id: String, layer: Int): ShortArray? {
+        val marker = undoMarker(id, layer)
+        val kind = runCatching { marker.readText().trim() }.getOrDefault("")
+        marker.delete()
+        return if (kind == "file") {
+            val restored = Wav.readMono(layerBackup(id, layer))
+            layerBackup(id, layer).delete()
+            if (restored.isEmpty()) {
+                layerFile(id, layer).delete(); null
+            } else {
+                Wav.writeMono(layerFile(id, layer), restored); restored
+            }
+        } else {
+            layerFile(id, layer).delete(); null
+        }
+    }
+
     fun displayName(uri: Uri): String {
         runCatching {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            context.contentResolver.query(uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { c ->
                     if (c.moveToFirst()) {
                         val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (i >= 0) c.getString(i)?.takeIf { it.isNotBlank() }?.let { return it }
+                        if (i >= 0) c.getString(i)?.takeIf { it.isNotBlank() }
+                            ?.let { return it }
                     }
                 }
         }
         return uri.lastPathSegment?.substringAfterLast('/') ?: "file"
     }
 
+    /** Copia in streaming con tetto, atomica. Solo IO. */
     fun copyUriTo(uri: Uri, dest: File): Long {
         dest.parentFile?.mkdirs()
         val tmp = File(dest.parentFile, dest.name + ".tmp")
@@ -128,12 +183,12 @@ class ProjectStore(private val context: Context) {
         val input = context.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("File non leggibile")
         input.use { ins ->
-            tmp.outputStream().use { out ->
+            tmp.outputStream().buffered().use { out ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
                     val r = ins.read(buf); if (r < 0) break
                     total += r
-                    require(total <= 300L * 1024 * 1024) { "File troppo grande" }
+                    require(total <= MAX_BEAT_BYTES) { "File troppo grande" }
                     out.write(buf, 0, r)
                 }
             }
@@ -146,56 +201,129 @@ class ProjectStore(private val context: Context) {
     fun readTextUri(uri: Uri): String {
         val input = context.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("Testo non leggibile")
-        return input.use { it.readBytes().toString(Charsets.UTF_8) }
+        return input.use { ins ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(32 * 1024); var total = 0
+            while (true) {
+                val r = ins.read(buf); if (r < 0) break
+                total += r
+                require(total <= MAX_TEXT_BYTES) { "Testo troppo grande" }
+                out.write(buf, 0, r)
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
     }
 
     /**
-     * Import zip progetto: dentro cerca un .txt (testo) e un audio (beat).
-     * Accetta anche nomi ZENO: blocco-note.txt + beat.*.
+     * Progetto automatico da condivisione ("Apri in Studio" da ZENO):
+     * testo (.txt o EXTRA_TEXT) + beat audio insieme, o zip.
+     * Se non c'è niente di valido non lascia un progetto vuoto orfano. Solo IO.
      */
-    fun importZip(uri: Uri): StudioProject {
-        val p = create("Importato")
-        var foundText = false; var foundBeat = false
-        val input = context.contentResolver.openInputStream(uri)
-            ?: throw IllegalStateException("Zip non leggibile")
-        ZipInputStream(input).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                val name = entry.name.substringAfterLast('/').lowercase()
-                val bytes = zip.readBytes()
+    fun importShared(uris: List<Uri>, extraText: String?, subject: String?): StudioProject {
+        val zip = uris.firstOrNull {
+            displayName(it).lowercase().endsWith(".zip") ||
+                (context.contentResolver.getType(it) ?: "").contains("zip")
+        }
+        if (zip != null) return importZip(zip)
+        val p = create(subject?.takeIf { it.isNotBlank() }?.take(60) ?: "Importato")
+        try {
+            var found = false
+            for (uri in uris) {
+                val name = displayName(uri)
+                val type = context.contentResolver.getType(uri) ?: ""
                 when {
-                    !entry.isDirectory && (name.endsWith(".txt") || name == "blocco-note.txt") && !foundText -> {
-                        p.lyrics = bytes.toString(Charsets.UTF_8); foundText = true
-                        p.title = p.lyrics.lines().firstOrNull { it.isNotBlank() }?.trim()?.take(60)
-                            ?: p.title
+                    name.lowercase().endsWith(".txt") || type.startsWith("text/") -> {
+                        p.lyrics = readTextUri(uri); found = true
                     }
-                    !entry.isDirectory && isAudioName(name) && !foundBeat -> {
-                        beatFile(p.id).writeBytes(bytes)
-                        p.beatName = entry.name.substringAfterLast('/')
-                        foundBeat = true
+                    isAudioName(name) || type.startsWith("audio/") -> {
+                        copyUriTo(uri, beatFile(p.id)); p.beatName = name; found = true
                     }
                 }
-                zip.closeEntry()
-                entry = zip.nextEntry
             }
+            if (p.lyrics.isBlank() && !extraText.isNullOrBlank()) {
+                p.lyrics = extraText.take(MAX_TEXT_BYTES); found = true
+            }
+            require(found) { "Nella condivisione non c'è testo né beat" }
+            if (subject.isNullOrBlank()) {
+                p.title = p.lyrics.lines().firstOrNull { it.isNotBlank() }
+                    ?.trim()?.take(60) ?: p.title
+            }
+            save(p, MixSettings())
+            return p
+        } catch (e: Exception) {
+            delete(p.id); throw e
         }
-        require(foundText || foundBeat) { "Nello zip non c'è testo né beat" }
-        save(p, FxParams())
-        return p
+    }
+
+    /** Zip progetto: un .txt (testo) + un audio (beat). Solo IO. */
+    fun importZip(uri: Uri): StudioProject {
+        val p = create("Importato")
+        try {
+            var foundText = false; var foundBeat = false
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Zip non leggibile")
+            ZipInputStream(input).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    val name = entry.name.substringAfterLast('/').lowercase()
+                    when {
+                        !entry.isDirectory && name.endsWith(".txt") && !foundText -> {
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(32 * 1024); var total = 0
+                            while (true) {
+                                val r = zip.read(buf); if (r < 0) break
+                                total += r
+                                require(total <= MAX_TEXT_BYTES) {
+                                    "Testo nello zip troppo grande"
+                                }
+                                out.write(buf, 0, r)
+                            }
+                            p.lyrics = out.toString(Charsets.UTF_8.name())
+                            foundText = true
+                            p.title = p.lyrics.lines().firstOrNull { it.isNotBlank() }
+                                ?.trim()?.take(60) ?: p.title
+                        }
+                        !entry.isDirectory && isAudioName(name) && !foundBeat -> {
+                            val dest = beatFile(p.id)
+                            var total = 0L
+                            dest.outputStream().buffered().use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val r = zip.read(buf); if (r < 0) break
+                                    total += r
+                                    require(total <= MAX_BEAT_BYTES) {
+                                        "Beat nello zip troppo grande"
+                                    }
+                                    out.write(buf, 0, r)
+                                }
+                            }
+                            require(total > 0) { "Beat nello zip vuoto" }
+                            p.beatName = entry.name.substringAfterLast('/')
+                            foundBeat = true
+                        }
+                        else -> {
+                            val buf = ByteArray(32 * 1024)
+                            while (zip.read(buf) >= 0) { }
+                        }
+                    }
+                    zip.closeEntry()
+                    entry = zip.nextEntry
+                }
+            }
+            require(foundText || foundBeat) { "Nello zip non c'è testo né beat" }
+            save(p, MixSettings())
+            return p
+        } catch (e: Exception) {
+            delete(p.id); throw e
+        }
     }
 
     fun isAudioName(name: String): Boolean =
         listOf(".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac", ".bin")
             .any { name.lowercase().endsWith(it) }
 
-    /** Unisci take registrato nel layer alla posizione (sovrascrive da lì). */
-    fun mergeTake(existing: ShortArray?, startFrame: Long, take: ShortArray): ShortArray {
-        if (take.isEmpty()) return existing ?: ShortArray(0)
-        val end = startFrame + take.size
-        val size = max(existing?.size?.toLong() ?: 0L, end).toInt()
-        val out = ShortArray(size)
-        if (existing != null) System.arraycopy(existing, 0, out, 0, existing.size)
-        System.arraycopy(take, 0, out, startFrame.toInt(), take.size)
-        return out
+    companion object {
+        const val MAX_TEXT_BYTES = 2 * 1024 * 1024
+        const val MAX_BEAT_BYTES = 300L * 1024 * 1024
     }
 }

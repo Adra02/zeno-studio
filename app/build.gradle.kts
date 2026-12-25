@@ -5,13 +5,13 @@ plugins {
 }
 android {
     namespace = "app.zeno.studio"
-    compileSdk = 35
+    compileSdk = 34
     defaultConfig {
         applicationId = "app.zeno.studio"
         minSdk = 26
         targetSdk = 34
-        versionCode =2
-                versionName = "0.2.0-prova"
+        versionCode = 3
+        versionName = "0.3.0-prova"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     buildTypes {
@@ -34,4 +34,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
+    # Encoder MP3 puro Java (port di LAME, LGPL): export MP3 senza NDK
+    implementation("de.sciss:jump3r:1.0.5")
 }

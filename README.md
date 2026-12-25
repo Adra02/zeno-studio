@@ -1,51 +1,51 @@
 # Studio separata (nome interno provvisorio)
 
-App Android **nativa** (Kotlin + Jetpack Compose, niente WebView), separata da
-ZENO. Design/posizionamento tipo Voloco Pro: nero piatto, pillola Lyrics/Wave,
-timeline lane Voce 1-4 + Beat, catena 5 cerchi FX/Comp/EQ/Echo/Reverb,
-record rosso tondo centrale, monitor cuffie a sinistra, chiave tonalità in
-alto a destra. Nessun logo/testo Voloco copiato.
+App Android **nativa** (Kotlin + Jetpack Compose, niente WebView), separata
+da ZENO, **senza plugin e senza Auto-Tune** (decisione definitiva di
+Alessandro, 2026-12-25). Design semplice tipo Voloco solo nel
+posizionamento: barra Lyrics/Wave in alto, lane al centro, record rosso
+tondo in basso. Nessun cerchio plugin, nessun effetto sulla voce.
+Nessun account, nessuna rete.
 
-## Import da ZENO (limite vero)
+## Cosa fa
 
-ZENO 3.1.19 tiene i progetti privati:
-`filesDir/zeno-data/projects/<id>/blocco-note.txt`, beat in
-`filesDir/beat/<id>/` + preferenze `zeno-beat-<id>`. Android vieta a un'altra
-app di leggerli: **import diretto automatico impossibile senza modificare
-ZENO** (es. aggiungere in ZENO un pulsante "Apri in Studio" che condivide
-testo+beat). Qui funziona:
-- import zip con testo (.txt / blocco-note.txt) + beat audio;
-- dentro il progetto: pulsanti Beat e Testo separati;
-- ricezione da Condividi (SEND / SEND_MULTIPLE / VIEW zip).
+- **Import automatico da ZENO**: in ZENO, "Apri in Studio" manda testo +
+  beat (SEND_MULTIPLE mirato a `app.zeno.studio`); Studio crea il progetto
+  e lo apre da solo, anche se era già aperta. Scelta progetto: pulsante Studio apre lista dentro ZENO, scelta lì, ritorno automatico testo+beat. Zip solo ripiego tecnico,
+  pulsanti Beat/Testo separati, ricezione da Condividi.
+- **Registrazione manuale** su 3 layer: Lead, Doppia, Sporche. Punch-in
+  dalla posizione scelta sulla waveform, conto iniziale 3·2·1 (parte 3 s
+  prima o silenzio contato a inizio traccia), take, annulla take,
+  elimina take, mute per layer. Niente doppie/sporche automatiche.
+- **Mix**: solo volume beat, volume layer, mute. Beat e voce mai
+  processati.
+- **Monitor cuffie cablate**: voce pulita a bassa latenza
+  (AudioRecord `VOICE_PERFORMANCE` → AudioTrack low-latency, buffer
+  minimi), solo con cuffie cablate/USB per evitare feedback e latenza
+  Bluetooth. Latenza stimata e underrun mostrati in app: zero ritardo
+  assoluto non esiste e non viene dichiarato.
+- **Autosave**: testo, titolo, volumi, mute, monitor, conto salvati da
+  soli (debounce + executor, mai sul main thread).
+- **Export**: traccia completa e stem solo voce, in **MP3** (192 kbps,
+  encoder jump3r, port Java di LAME, LGPL, con progresso) e **WAV**,
+  in streaming su file, rispettando volumi/mute scelti.
 
-## Registrazione e plugin (tutto manuale)
+## Fluidità (priorità assoluta, Xiaomi Mi 10 Pro)
 
-- Lead/doppie/sporche/armonia: 4 layer, registra lui sul layer scelto,
-  punch-in dalla posizione, mute, FX on/off per layer, volume, elimina take,
-  annulla take. Niente doppie/sporche automatiche.
-- Effetti **solo sulla voce**, beat intatto (solo volume scelto da lui):
-  Auto-Tune (YIN + pitch shift granulare, tonalità/scala/forza/retune),
-  gate, saturazione, compressore, EQ 3 bande, de-esser, echo, riverbero.
-  Preset semplici + slider manuali (il manuale vince sempre).
-- Export WAV traccia completa e WAV solo voce (stem).
+- Niente lavoro pesante sul main thread: import/decode/merge/salvataggi
+  su IO, export su Default con progresso, UI leggera.
+- Loop audio senza allocazioni, decode beat senza boxing, picchi
+  waveform precalcolati fuori UI, tick UI solo mentre suona/registra,
+  stop non bloccanti (niente join in UI = niente ANR da lì).
+- **UNKNOWN finché non provata sul telefono vero**: lag, ANR, dropout,
+  latenza monitor reale, allineamento punch-in, velocità export MP3.
+  Senza quella prova l'app **non è pronta** e non va consegnata come tale.
 
-## Auto-Tune realtime e latenza (onesto)
+## Build
 
-- Monitor: AudioRecord `VOICE_PERFORMANCE` (API 29+) -> catena voce ->
-  AudioTrack `PERFORMANCE_MODE_LOW_LATENCY`, buffer minimo, blocco 256.
-- Latenza stimata mostrata in app (buffer + shifter ~1536 campioni quando
-  Auto-Tune è on) + underrun reali. **Zero ritardo assoluto non esiste** e
-  non viene dichiarato.
-- Rubber Band LiveShifter scartato per il monitor: documentazione ufficiale
-  dichiara 50 ms+ di ritardo proprio. aubio/JUCE non usati: YIN proprio.
-  Oboe (Apache-2.0) resta il passo successivo se sul Mi 10 Pro il monitor
-  Kotlin risulta in ritardo: serve NDK/CMake, qui non installati.
-- **Gate**: latenza/CPU/dropout sul Xiaomi Mi 10 Pro di Alessandro sono
-  UNKNOWN finché non misurati sul telefono vero con cuffie cablate.
-  Se il ritardo si sente: bocciata, non pronta.
-
-## Build locale (VM)
-
-JDK 17 + SDK in `~/workspace/tools/mouse-toolchain/`, Gradle 8.9 in
-`~/workspace/tools/gradle-8.9`. compileSdk 34 (SDK locale), minSdk 26,
-solo arm64-v8a.
+GitHub Actions (`.github/workflows/android.yml`): unit test logica/MP3 +
+APK debug. Locale VM: JDK 17 + SDK in `~/workspace/tools/mouse-toolchain/`,
+Gradle 8.9 in `~/workspace/tools/gradle-8.9`, compileSdk 34, minSdk 26,
+solo arm64-v8a. Blocco noto VM: il proxy egress resetta le connessioni
+TLS Java verso dl.google.com/plugins.gradle.org, quindi Gradle non
+risolve i plugin in locale (dettaglio nel report); in CI la rete è libera.
