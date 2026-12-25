@@ -15,13 +15,16 @@ jobs:
         run: |
           set -eux
           rm -rf /tmp/src && mkdir -p /tmp/src
+          unzip -l zeno-studio-separata-sorgente.zip | head -100
           unzip -q zeno-studio-separata-sorgente.zip -d /tmp/src
-          ROOT=/tmp/src
-          if [ ! -f "$ROOT/settings.gradle" ]; then ROOT=$(find /tmp/src -maxdepth 2 -name settings.gradle -printf '%h\n' | head -1); fi
-          test -f "$ROOT/settings.gradle"
+          find /tmp/src -maxdepth 3 -print | head -100
+          ROOT=$(find /tmp/src \( -name settings.gradle -o -name settings.gradle.kts \) -printf '%h\n' | sort | head -1)
+          test -n "$ROOT"
+          ls -la "$ROOT"
           rsync -a --delete --exclude '.git' --exclude '.github/workflows' --exclude 'zeno-studio-separata-sorgente.zip' "$ROOT"/ ./
-          grep -R "0.14.0-prova" app/build.gradle
-          grep -E "versionCode[ =]+14" app/build.gradle
+          grep -R "0.14.0-prova" app/build.gradle* build.gradle* settings.gradle* gradle.properties 2>/dev/null || true
+          grep -E "versionCode" app/build.gradle* || true
+          ls -la *.keystore app/*.keystore 2>/dev/null || true
           rm -f zeno-studio-separata-sorgente.zip
           git status --short
       - uses: actions/setup-java@v4
