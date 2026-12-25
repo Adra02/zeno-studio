@@ -1,9 +1,8 @@
-name: Import ZIP 0.9
+name: Import ZIP 0.10
 on:
   push:
     paths:
       - 'zeno-studio-separata-sorgente.zip'
-      - '.github/workflows/import-zip.yml'
   workflow_dispatch:
 permissions:
   contents: write
@@ -12,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Scompatta e verifica sorgente 0.9.0-prova
+      - name: Scompatta e verifica sorgente 0.10.0-prova
         run: |
           set -eux
           test -f zeno-studio-separata-sorgente.zip
@@ -23,8 +22,10 @@ jobs:
           test -n "$ROOT"
           SRC=$(dirname "$ROOT")
           echo "SRC=$SRC"
-          grep -R -n "0.9.0-prova" "$SRC" --exclude-dir=.git | head -n 50
+          grep -R -n "0.10.0-prova" "$SRC" --exclude-dir=.git | head -n 50
+          grep -R -n -E "versionCode[^0-9]*10([^0-9]|$)" "$SRC" --exclude-dir=.git | head -n 50
           grep -R -n "Zeno Baby Studio" "$SRC" --exclude-dir=.git | head -n 50 || true
+          grep -R -n -i -E "voce ?1|voce ?2|waveform" "$SRC" --exclude-dir=.git | head -n 80 || true
           grep -R -n -i -E "signingConfig|storeFile|keyAlias|a91f75e6" "$SRC" --exclude-dir=.git | head -n 100 || true
           find "$SRC" -type f \( -name '*.jks' -o -name '*.keystore' -o -name '*.p12' -o -name '*.pfx' \) -print
           echo '--- android.yml nello ZIP ---'
@@ -63,7 +64,8 @@ jobs:
                               cp "$APK" studio.apk
                               AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -1)
                               "$AAPT" dump badging studio.apk | tee badging.txt
-                              grep -F "versionName='0.9.0-prova'" badging.txt
+                              grep -F "versionCode='10'" badging.txt
+                              grep -F "versionName='0.10.0-prova'" badging.txt
                               grep -F "Zeno Baby Studio" badging.txt
                               APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
                               "$APKSIGNER" verify --verbose --print-certs studio.apk | tee certs.txt
@@ -73,18 +75,19 @@ jobs:
                             with:
                               name: studio-apk
                               path: studio.apk
-                          - name: Pubblica release v0.9.0-prova
+                          - name: Pubblica release v0.10.0-prova
                             if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
                             env:
                               GH_TOKEN: ${{ github.token }}
                             run: |
                               set -eux
+                              NOTES="Zeno Baby Studio 0.10.0-prova (versionCode 10). Correzioni difetti: aggiornamento automatico, testo subito, waveform live, Voce1/Voce2. APK studio.apk con firma stabile a91f75e6, verificata in Actions."
                               for i in 1 2 3 4 5; do
-                                gh release view v0.9.0-prova >/dev/null 2>&1 || gh release create v0.9.0-prova --target main --title "Zeno Baby Studio 0.9.0-prova" --notes "Zeno Baby Studio 0.9.0-prova. APK studio.apk con firma stabile a91f75e6, verificata in Actions." || true
-                                if gh release upload v0.9.0-prova studio.apk --clobber; then break; fi
+                                gh release view v0.10.0-prova >/dev/null 2>&1 || gh release create v0.10.0-prova --target main --title "Zeno Baby Studio 0.10.0-prova" --notes "$NOTES" || true
+                                if gh release upload v0.10.0-prova studio.apk --clobber; then break; fi
                                 sleep 10
                               done
-                              gh release view v0.9.0-prova --json tagName,name,assets,url
+                              gh release view v0.10.0-prova --json tagName,name,assets,url
                     ''')
           pathlib.Path('.github/workflows/android.yml').write_text(content)
           PY
@@ -105,13 +108,14 @@ jobs:
           cp "$APK" studio.apk
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -1)
           "$AAPT" dump badging studio.apk | tee badging.txt
-          grep -F "versionName='0.9.0-prova'" badging.txt
+          grep -F "versionCode='10'" badging.txt
+          grep -F "versionName='0.10.0-prova'" badging.txt
           grep -F "Zeno Baby Studio" badging.txt
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$APKSIGNER" verify --verbose --print-certs studio.apk | tee certs.txt
           tr -d ': \n' < certs.txt | tr 'A-Z' 'a-z' | grep -q a91f75e6
           ls -lh studio.apk
-      - name: Commit, tag e release v0.9.0-prova
+      - name: Commit, tag e release v0.10.0-prova
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -123,11 +127,12 @@ jobs:
           git add -A
           git status --short
           git diff --cached --stat
-          git commit -m "Zeno Baby Studio 0.9.0-prova - firma stabile a91f75e6" || echo "Nessuna modifica da committare"
+          git commit -m "Zeno Baby Studio 0.10.0-prova - firma stabile a91f75e6" || echo "Nessuna modifica da committare"
           git push origin HEAD:main
+          NOTES="Zeno Baby Studio 0.10.0-prova (versionCode 10). Correzioni difetti: aggiornamento automatico, testo subito, waveform live, Voce1/Voce2. APK studio.apk con firma stabile a91f75e6, verificata in Actions."
           for i in 1 2 3 4 5; do
-            gh release view v0.9.0-prova >/dev/null 2>&1 || gh release create v0.9.0-prova --target main --title "Zeno Baby Studio 0.9.0-prova" --notes "Zeno Baby Studio 0.9.0-prova. APK studio.apk con firma stabile a91f75e6, verificata in Actions." || true
-            if gh release upload v0.9.0-prova /tmp/studio.apk --clobber; then break; fi
+            gh release view v0.10.0-prova >/dev/null 2>&1 || gh release create v0.10.0-prova --target main --title "Zeno Baby Studio 0.10.0-prova" --notes "$NOTES" || true
+            if gh release upload v0.10.0-prova /tmp/studio.apk --clobber; then break; fi
             sleep 10
           done
-          gh release view v0.9.0-prova --json tagName,name,assets,url
+          gh release view v0.10.0-prova --json tagName,name,assets,url
