@@ -24,8 +24,19 @@ jobs:
           grep -R -n "0.12.0-prova" "$SRC" --exclude-dir=.git | head -n 20
           grep -R -n -E "versionCode[^0-9]*12([^0-9]|$)" "$SRC" --exclude-dir=.git | head -n 20
           rsync -a --delete --exclude '.git' --exclude 'zeno-studio-separata-sorgente.zip' --exclude '.github/workflows/import-zip.yml' "$SRC"/ ./
-          echo '--- Logic.kt 110-210 ---'
-          find app/src -name Logic.kt -exec sh -c 'nl -ba "$1" | sed -n "110,210p"' _ {} \;
+          echo '--- correzione riferimenti Logic in MixSettings ---'
+          grep -R -n -E "LAYERS|DEFAULT_VOICES" app/src/main/java --include='*.kt' || true
+          python3 - <<'PY'
+          import pathlib
+          for p in pathlib.Path('app/src/main/java').rglob('Logic.kt'):
+              s = p.read_text()
+              s = s.replace('FloatArray(LAYERS)', 'FloatArray(Logic.LAYERS)')
+              s = s.replace('voiceCount: Int = DEFAULT_VOICES', 'voiceCount: Int = Logic.DEFAULT_VOICES')
+              s = s.replace('coerceIn(DEFAULT_VOICES, LAYERS)', 'coerceIn(Logic.DEFAULT_VOICES, Logic.LAYERS)')
+              p.write_text(s)
+              print(p)
+          PY
+          grep -R -n -E "LAYERS|DEFAULT_VOICES" app/src/main/java --include='*.kt' || true
           mkdir -p .github/workflows
           python3 - <<'PY'
           import pathlib, textwrap
