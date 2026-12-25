@@ -162,4 +162,11 @@ class LogicTest {
         assertEquals(100f, settings.beatVol)
         assertEquals(1, settings.selectedLayer) // solo Voce 1/2 di default
     }
+
+    @Test fun importTestoZeno() {
+        assertEquals(true, Logic.isTextImport("testo.txt", "testo.txt", "text/plain"))
+        assertEquals(true, Logic.isTextImport("file", "testo.txt", "application/octet-stream"))
+        assertEquals(false, Logic.isTextImport("beat.mp3", "beat.mp3", "audio/mpeg"))
+    }
+
 }

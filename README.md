@@ -79,3 +79,5 @@ risolve i plugin in locale (dettaglio nel report); in CI la rete è libera.
 beat + Voce 1/Voce 2 scorribile al punto preciso, registra/stop/rifai tu.
 0.12.0-prova: eliminata la barra rossa livello in registrazione;
 waveform voce sempre visibile in lime, anche in diretta.
+
+0.14.0-prova: testo importato scorribile e non modificabile, grande e chiaro.

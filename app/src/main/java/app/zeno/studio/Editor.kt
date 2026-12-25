@@ -166,6 +166,14 @@ fun EditorScreen(
             if (full == null) {
                 err = "Progetto non trovato"
             } else {
+                // Testo subito: mai aspettare decodifica beat/layer.
+                if (engine.activeProjectId == project.id) {
+                    withContext(Dispatchers.Main) {
+                        title = full.title
+                        if (full.lyrics.isNotBlank() || lyrics.isBlank()) lyrics = full.lyrics
+                        beatName = full.beatName
+                    }
+                }
                 // Tutto in locale prima: se nel frattempo si apre un altro
                 // progetto, questo caricamento non deve toccare il motore.
                 val mixLocal = MixSettings()
@@ -195,7 +203,8 @@ fun EditorScreen(
                     }
                     engine.seekMs(0)
                     withContext(Dispatchers.Main) {
-                        title = full.title; lyrics = full.lyrics
+                        title = full.title
+                        if (full.lyrics.isNotBlank() || lyrics.isBlank()) lyrics = full.lyrics
                         beatName = full.beatName
                     }
                 }
@@ -559,9 +568,7 @@ fun EditorScreen(
             )
 
             if (tab == 0) {
-                LyricsPane(lyrics, Modifier.fillMaxWidth().weight(1f).padding(12.dp)) {
-                    lyrics = it; autosave()
-                }
+                LyricsPane(lyrics, Modifier.fillMaxWidth().weight(1f).padding(12.dp))
                 Text("Tocca Timeline, muovi beat e voci al punto preciso, registra e ferma tu.",
                     color = Grey, fontSize = 12.sp,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
@@ -874,18 +881,20 @@ private fun VoiceWaveStrip(name: String, peaks: List<Float>,
 }
 
 @Composable
-private fun LyricsPane(lyrics: String, modifier: Modifier, onChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = lyrics, onValueChange = onChange,
-        placeholder = { Text("Importa il testo da ZENO o scrivilo qui", color = Grey) },
-        modifier = modifier,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = Color.White, unfocusedTextColor = Color.White,
-            focusedBorderColor = Panel2, unfocusedBorderColor = Panel2,
-            focusedContainerColor = Panel, unfocusedContainerColor = Panel,
-        ),
-        textStyle = LocalTextStyle.current.copy(fontSize = 18.sp, lineHeight = 26.sp),
-    )
+private fun LyricsPane(lyrics: String, modifier: Modifier) {
+    // Testo importato da ZENO: grande, chiaro, scorribile e NON
+    // modificabile (niente tastiera, niente cursore: si legge e basta).
+    Box(modifier.clip(RoundedCornerShape(12.dp)).background(Panel)
+        .border(1.dp, Panel2, RoundedCornerShape(12.dp))) {
+        Text(
+            text = lyrics.ifBlank { "Scegli un progetto da ZENO: il testo comparirà qui." },
+            color = if (lyrics.isBlank()) Grey else Color.White,
+            fontSize = 20.sp, lineHeight = 30.sp,
+            modifier = Modifier.fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+        )
+    }
 }
 
 @Composable

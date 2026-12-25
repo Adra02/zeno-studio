@@ -103,13 +103,18 @@ fun sharedParts(intent: Intent): Triple<List<Uri>, String?, String?> {
     runCatching {
         when (intent.action) {
             Intent.ACTION_SEND -> {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris += it }
+                val uri = if (android.os.Build.VERSION.SDK_INT >= 33)
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else @Suppress("DEPRECATION")
+                    intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                uri?.let { uris += it }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
-                @Suppress("DEPRECATION")
-                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
-                    ?.let { uris += it.filterNotNull() }
+                val list = if (android.os.Build.VERSION.SDK_INT >= 33)
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                list?.let { uris += it.filterNotNull() }
             }
             Intent.ACTION_VIEW -> intent.data?.let { uris += it }
         }
@@ -120,9 +125,17 @@ fun sharedParts(intent: Intent): Triple<List<Uri>, String?, String?> {
             clip.getItemAt(i).uri?.let { if (it !in uris) uris += it }
         }
     }
-    return Triple(uris,
-        runCatching { intent.getStringExtra(Intent.EXTRA_TEXT) }.getOrNull(),
-        runCatching { intent.getStringExtra(Intent.EXTRA_SUBJECT) }.getOrNull())
+    val extraText = runCatching {
+        intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: runCatching {
+        val clip = intent.clipData
+        (0 until (clip?.itemCount ?: 0)).firstNotNullOfOrNull {
+            clip?.getItemAt(it)?.text?.toString()?.takeIf { t -> t.isNotBlank() }
+        }
+    }.getOrNull()
+    return Triple(uris, extraText,
+        runCatching { intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString() }
+            .getOrNull())
 }
 
 @Composable
@@ -184,7 +197,9 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
                         }
                     }
                     engine.stopAll(); refresh()
-                    openProject = withContext(Dispatchers.IO) { store.load(imported.id) } ?: imported; message = ""
+                    val reloaded = withContext(Dispatchers.IO) { store.load(imported.id) }
+                    openProject = if (reloaded != null && reloaded.lyrics.isNotBlank()) reloaded else imported
+                    message = ""
                 }.onFailure { message = "Import non riuscito: ${it.message}" }
             }
         }

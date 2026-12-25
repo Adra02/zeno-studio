@@ -258,27 +258,43 @@ class ProjectStore(context: Context) {
         val p = create(subject?.takeIf { it.isNotBlank() }?.take(60) ?: "Importato")
         try {
             var found = false
+            // EXTRA_TEXT di ZENO e' il testo vero: mai farlo sparire
+            // dietro un file vuoto/illeggibile o una classificazione URI.
+            if (!extraText.isNullOrBlank()) {
+                p.lyrics = extraText.take(MAX_TEXT_BYTES); found = true
+            }
             for (uri in uris) {
                 val name = displayName(uri)
+                val pathName = uri.lastPathSegment?.substringAfterLast('/').orEmpty()
                 val type = runCatching { context.contentResolver.getType(uri) }
                     .getOrNull() ?: ""
                 when {
-                    name.lowercase().endsWith(".txt") || type.startsWith("text/") -> {
-                        p.lyrics = readTextUri(uri); found = true
+                    Logic.isTextImport(name, pathName, type) -> {
+                        val fromFile = runCatching { readTextUri(uri) }.getOrDefault("")
+                        if (fromFile.isNotBlank()) { p.lyrics = fromFile; found = true }
                     }
-                    isAudioName(name) || type.startsWith("audio/") -> {
+                    isAudioName(name) || isAudioName(pathName) || type.startsWith("audio/") -> {
                         copyUriTo(uri, beatFile(p.id)); p.beatName = name; found = true
                     }
+                    p.lyrics.isBlank() -> {
+                        // URI sconosciuto da ZENO: prova come testo, senza
+                        // toccare il beat e senza fallire tutto l'import.
+                        val fromFile = runCatching { readTextUri(uri) }.getOrDefault("")
+                        if (fromFile.isNotBlank()) { p.lyrics = fromFile; found = true }
+                    }
                 }
-            }
-            if (p.lyrics.isBlank() && !extraText.isNullOrBlank()) {
-                p.lyrics = extraText.take(MAX_TEXT_BYTES); found = true
             }
             require(found) { "Nella condivisione non c'è testo né beat" }
             if (subject.isNullOrBlank()) {
                 p.title = Logic.deriveTitle(p.lyrics) ?: p.title
             }
             save(p, MixSettings())
+            if (p.lyrics.isNotBlank()) {
+                val check = load(p.id)
+                require(check != null && check.lyrics == p.lyrics) {
+                    "Testo importato ma non salvato"
+                }
+            }
             return p
         } catch (e: Exception) {
             delete(p.id); throw e

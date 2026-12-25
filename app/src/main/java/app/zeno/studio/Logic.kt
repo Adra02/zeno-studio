@@ -11,6 +11,9 @@ object Logic {
     const val LAYERS = 8 // massimo voci: Voce 1, Voce 2, ... aggiunte da Alessandro
     const val DEFAULT_VOICES = 2
     fun voiceName(index: Int) = "Voce ${index + 1}"
+    fun isTextImport(name: String, pathName: String, type: String): Boolean =
+        name.lowercase().endsWith(".txt") || pathName.lowercase().endsWith(".txt") ||
+            type.startsWith("text/")
     fun livePeakIndex(positionFrame: Long, totalFrames: Long, buckets: Int = 120): Int =
         if (buckets <= 0) 0 else ((positionFrame.coerceAtLeast(0) * buckets) /
             max(1L, totalFrames)).toInt().coerceIn(0, buckets - 1)
