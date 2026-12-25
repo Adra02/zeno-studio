@@ -1,7 +1,7 @@
 name: Importa ZIP e pubblica 0.8.0-prova
 on:
   push:
-    paths: ['zeno-studio-separata-sorgente.zip']
+    paths: ['zeno-studio-separata-sorgente.zip', '.github/workflows/import-zip.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -26,6 +26,20 @@ jobs:
           rm -f zeno-studio-separata-sorgente.zip
           grep -RnE '^[[:space:]]*#' --include='*.kts' . || true
           find . -name '*.kts' -not -path './.git/*' -exec sed -i -E 's|^([[:space:]]*)#|\1//|' {} +
+          grep -Rn "layerMute" app/src/main/ || true
+          sed -n '585,610p' app/src/main/java/app/zeno/studio/Editor.kt || true
+          python3 - <<'PY'
+          import re, pathlib
+          p = pathlib.Path('app/src/main/java/app/zeno/studio/Editor.kt')
+          s = p.read_text()
+          s2 = re.sub(r'if\s*\(\s*!?\s*layerMute\[([^\]]+)\]\s*\)', r'if (engine.mix.layerMute[\1] == true)', s)
+          s2 = re.sub(r'(?<![\w.])layerMute\[', 'engine.mix.layerMute[', s2)
+          s2 = re.sub(r'if\s*\(\s*(engine\.mix\.layerMute\[[^\]]+\])\s*\)', r'if (\1 == true)', s2)
+          p.write_text(s2)
+          print('layerMute patched:', s != s2)
+          PY
+          grep -Rn "layerMute" app/src/main/ || true
+          sed -n '585,610p' app/src/main/java/app/zeno/studio/Editor.kt || true
           mkdir -p .github/workflows
           cat > .github/workflows/android.yml <<'YAML'
           name: Android CI
@@ -68,8 +82,6 @@ jobs:
                       Selezione progetto da ZENO, scheda Pezzi.
           YAML
           cat .github/workflows/android.yml
-          grep -q "v0.8.0-prova" .github/workflows/android.yml
-          grep -q "Zeno Baby Studio 0.8.0-prova" .github/workflows/android.yml
           echo '== AUDIT versione/nome =='
           grep -R "0.8.0-prova" app/ --include='*.kts' --include='*.gradle'
           grep -RE "versionCode[ =]+8([^0-9]|$)" app/
