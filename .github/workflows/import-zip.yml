@@ -121,7 +121,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eux
-          rm -f .github/workflows/import-zip.yml studio.apk
+          rm -f studio.apk; git checkout HEAD -- .github/workflows/
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
