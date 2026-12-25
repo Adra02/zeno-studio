@@ -1,0 +1,68 @@
+name: Importa e pubblica Baby Studio 0.22.0-prova
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  importa-pubblica:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Sostituisci sorgente con lo ZIP
+        run: |
+          set -eux
+          rm -rf /tmp/src && mkdir -p /tmp/src
+          unzip -q zeno-studio-separata-sorgente.zip -d /tmp/src
+          rm -rf /tmp/src/__MACOSX
+          SRC=/tmp/src
+          if [ ! -d "$SRC/app" ]; then
+            D=$(find /tmp/src -mindepth 1 -maxdepth 1 -type d | head -1)
+            SRC="$D"
+          fi
+          test -d "$SRC/app"
+          rsync -a --delete --exclude '.git' --exclude 'zeno-studio-separata-sorgente.zip' --exclude '.github/workflows/import-release.yml' --exclude '.github/workflows/android.yml' --exclude 'ci/' "$SRC/" ./
+          sed -i 's/0\.21\.0-prova/0.22.0-prova/g; s/0\.21/0.22/g; s/versionCode.21/versionCode 22/g' .github/workflows/android.yml
+          grep -R -E 'versionCode[ =]+22([^0-9]|$)' app/build.gradle*
+          grep -R -F '0.22.0-prova' app/build.gradle*
+          grep -F '0.22.0-prova' .github/workflows/android.yml
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m 'Baby Studio 0.22.0-prova: audit completo testo beat registrazione'
+            git push origin HEAD:main
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build e verifica firma stabile
+        run: |
+          set -eux
+          base64 -d ci/debug.keystore.b64 > ci/debug.keystore
+          gradle --no-daemon testDebugUnitTest assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk studio.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt" dump badging studio.apk | tee /tmp/badging.txt
+          grep -F "versionCode='22'" /tmp/badging.txt
+          grep -F "versionName='0.22.0-prova'" /tmp/badging.txt
+          grep -F "application-label:'Zeno Baby Studio'" /tmp/badging.txt
+          "$BT/apksigner" verify --print-certs studio.apk | tee /tmp/certs.txt
+          grep -i -F 'a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f' /tmp/certs.txt
+      - name: Pubblica release v0.22.0-prova
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          NOTES='Baby Studio 0.22.0-prova: audit completo testo, beat e registrazione. APK studio.apk e ZIP sorgente allegati. Firma stabile.'
+          if gh release view v0.22.0-prova >/dev/null 2>&1; then
+            gh release upload v0.22.0-prova studio.apk zeno-studio-separata-sorgente.zip --clobber
+            gh release edit v0.22.0-prova --title 'Baby Studio 0.22.0-prova' --notes "$NOTES" --prerelease
+          else
+            gh release create v0.22.0-prova studio.apk zeno-studio-separata-sorgente.zip --target "$(git rev-parse HEAD)" --title 'Baby Studio 0.22.0-prova' --notes "$NOTES" --prerelease
+          fi
