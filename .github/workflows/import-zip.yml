@@ -15,16 +15,21 @@ jobs:
         run: |
           set -eux
           rm -rf /tmp/src && mkdir -p /tmp/src
-          unzip -l zeno-studio-separata-sorgente.zip | head -100
           unzip -q zeno-studio-separata-sorgente.zip -d /tmp/src
-          find /tmp/src -maxdepth 3 -print | head -100
           ROOT=$(find /tmp/src \( -name settings.gradle -o -name settings.gradle.kts \) -printf '%h\n' | sort | head -1)
           test -n "$ROOT"
-          ls -la "$ROOT"
           rsync -a --delete --exclude '.git' --exclude '.github/workflows' --exclude 'zeno-studio-separata-sorgente.zip' "$ROOT"/ ./
-          grep -R "0.14.0-prova" app/build.gradle* build.gradle* settings.gradle* gradle.properties 2>/dev/null || true
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path('app/src/main/java/app/zeno/studio/Logic.kt')
+          s = p.read_text()
+          for name in ('DEFAULT_VOICES', 'LAYERS'):
+              s = re.sub(r'(?<!Logic\.)(?<!val )\b' + name + r'\b', 'Logic.' + name, s)
+          p.write_text(s)
+          PY
+          grep -n "DEFAULT_VOICES\|LAYERS" app/src/main/java/app/zeno/studio/Logic.kt
+          grep -R "0.14.0-prova" app/build.gradle* || true
           grep -E "versionCode" app/build.gradle* || true
-          ls -la *.keystore app/*.keystore 2>/dev/null || true
           rm -f zeno-studio-separata-sorgente.zip
           git status --short
       - uses: actions/setup-java@v4
