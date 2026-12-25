@@ -169,4 +169,75 @@ class LogicTest {
         assertEquals(false, Logic.isTextImport("beat.mp3", "beat.mp3", "audio/mpeg"))
     }
 
+    // Simula l'intent ACTION_SEND_MULTIPLE di ZENO: EXTRA_TEXT + stream
+    // [testo.txt, beat] (o ordine inverso), classificando e unendo come
+    // fa ProjectStore.importShared. Il testo non deve mai sparire.
+    private fun simulateImport(
+        extraText: String?,
+        streams: List<Triple<String, String, String?>>, // nome, mime, contenuto testo
+    ): Pair<String, String> {
+        var lyrics = extraText?.takeIf { it.isNotBlank() } ?: ""
+        var beat = ""
+        for ((name, type, content) in streams) {
+            when (Logic.classifyImport(name, name, type)) {
+                Logic.ImportKind.TEXT ->
+                    lyrics = Logic.mergeLyrics(lyrics, content ?: "")
+                Logic.ImportKind.AUDIO -> beat = name
+                Logic.ImportKind.UNKNOWN ->
+                    if (lyrics.isBlank() && Logic.looksLikeText(content ?: "")) {
+                        lyrics = content ?: ""
+                    }
+            }
+        }
+        return lyrics to beat
+    }
+
+    @Test fun intentTestoPiuBeatEntrambiGliOrdini() {
+        val testo = "prima barra\nseconda barra"
+        val streams = listOf(
+            Triple("testo.txt", "text/plain", testo),
+            Triple("beat.mp3", "audio/mpeg", null),
+        )
+        assertEquals(testo to "beat.mp3", simulateImport(testo, streams))
+        assertEquals(testo to "beat.mp3", simulateImport(testo, streams.reversed()))
+        // Senza EXTRA_TEXT (testo lungo): basta il file testo.txt.
+        assertEquals(testo to "beat.mp3", simulateImport(null, streams))
+        // File testo illeggibile/vuoto: resta EXTRA_TEXT, mai placeholder.
+        val unreadable = listOf(
+            Triple("testo.txt", "text/plain", ""),
+            Triple("beat.mp3", "audio/mpeg", null),
+        )
+        assertEquals(testo to "beat.mp3", simulateImport(testo, unreadable))
+        // File piu' completo di EXTRA_TEXT troncato: vince il file.
+        assertEquals(testo to "beat.mp3",
+            simulateImport("prima barra", streams))
+    }
+
+    @Test fun classificazioneNonMescolaTestoEBeat() {
+        assertEquals(Logic.ImportKind.TEXT,
+            Logic.classifyImport("testo.txt", "testo.txt", "application/octet-stream"))
+        assertEquals(Logic.ImportKind.TEXT,
+            Logic.classifyImport("file", "testo.txt", ""))
+        assertEquals(Logic.ImportKind.AUDIO,
+            Logic.classifyImport("beat.bin", "beat.bin", "application/octet-stream"))
+        assertEquals(Logic.ImportKind.AUDIO,
+            Logic.classifyImport("beat", "beat", "audio/mpeg"))
+        assertEquals(Logic.ImportKind.UNKNOWN,
+            Logic.classifyImport("file", "file", "application/octet-stream"))
+    }
+
+    @Test fun salvataggioVuotoNonAzzeraTestoSuDisco() {
+        assertEquals("testo vero", Logic.lyricsToSave("", "testo vero"))
+        assertEquals("nuovo", Logic.lyricsToSave("nuovo", "vecchio"))
+        assertEquals("", Logic.lyricsToSave("", ""))
+        assertEquals("testo vero", Logic.mergeLyrics("testo vero", ""))
+        assertEquals("testo vero", Logic.mergeLyrics("", "testo vero"))
+    }
+
+    @Test fun binarioNonDiventaTesto() {
+        assertEquals(false, Logic.looksLikeText("MP3\u0000\u0001\u0002binario"))
+        assertEquals(true, Logic.looksLikeText("barra uno\nbarra due, città"))
+        assertEquals(false, Logic.looksLikeText("   \n "))
+    }
+
 }

@@ -11,9 +11,67 @@ object Logic {
     const val LAYERS = 8 // massimo voci: Voce 1, Voce 2, ... aggiunte da Alessandro
     const val DEFAULT_VOICES = 2
     fun voiceName(index: Int) = "Voce ${index + 1}"
+    enum class ImportKind { TEXT, AUDIO, UNKNOWN }
+
+    private val AUDIO_EXT = listOf(
+        ".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".amr",
+        ".3gp", ".mp4", ".bin",
+    )
+
+    /**
+     * Classificazione import da ZENO: il testo vince sempre sull'audio.
+     * "testo.txt" (nome, percorso o MIME testuale) non deve mai finire
+     * copiato come beat, e un beat audio non deve mai diventare testo.
+     */
+    fun classifyImport(name: String, pathName: String, type: String): ImportKind {
+        val n = name.lowercase(); val p = pathName.lowercase()
+        val t = type.lowercase()
+        val textName = listOf(n, p).any {
+            it.endsWith(".txt") || it.endsWith(".text") || it.endsWith(".md") ||
+                it == "testo"
+        }
+        if (textName || t.startsWith("text/")) return ImportKind.TEXT
+        if (t.startsWith("audio/") ||
+            AUDIO_EXT.any { n.endsWith(it) || p.endsWith(it) }) {
+            return ImportKind.AUDIO
+        }
+        return ImportKind.UNKNOWN
+    }
+
     fun isTextImport(name: String, pathName: String, type: String): Boolean =
-        name.lowercase().endsWith(".txt") || pathName.lowercase().endsWith(".txt") ||
-            type.startsWith("text/")
+        classifyImport(name, pathName, type) == ImportKind.TEXT
+
+    /**
+     * Unisce le due copie del testo da ZENO (EXTRA_TEXT e file testo.txt):
+     * vince la piu' completa. Un file vuoto/illeggibile/troncato non deve
+     * mai cancellare il testo arrivato con l'intent, e viceversa.
+     */
+    fun mergeLyrics(current: String, candidate: String): String = when {
+        candidate.isBlank() -> current
+        current.isBlank() -> candidate
+        candidate.length >= current.length -> candidate
+        else -> current
+    }
+
+    /**
+     * Guardia anti-azzeramento: un salvataggio con testo vuoto (progetto
+     * aperto dalla lista leggera senza testo, autosave in gara) non deve
+     * mai scrivere vuoto sopra un lyrics.txt che contiene il testo vero.
+     */
+    fun lyricsToSave(newLyrics: String, existingOnDisk: String): String =
+        if (newLyrics.isBlank() && existingOnDisk.isNotBlank()) existingOnDisk
+        else newLyrics
+
+    /** Testo plausibile da un URI sconosciuto: niente binario spacciato. */
+    fun looksLikeText(s: String): Boolean {
+        if (s.isBlank()) return false
+        val sample = s.take(4096)
+        if (sample.any { it == '\u0000' }) return false
+        val bad = sample.count {
+            it == '\uFFFD' || (it.code < 32 && it != '\n' && it != '\r' && it != '\t')
+        }
+        return bad * 20 <= sample.length
+    }
     fun livePeakIndex(positionFrame: Long, totalFrames: Long, buckets: Int = 120): Int =
         if (buckets <= 0) 0 else ((positionFrame.coerceAtLeast(0) * buckets) /
             max(1L, totalFrames)).toInt().coerceIn(0, buckets - 1)

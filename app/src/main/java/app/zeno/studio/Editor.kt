@@ -225,6 +225,9 @@ fun EditorScreen(
         hasUndo = withContext(Dispatchers.IO) { store.hasUndo(project.id, selectedLayer) }
         if (error.isNotBlank()) message = error
         dataTick++; loaded = true; busy = ""
+        // Testo in memoria ma non (ancora) su disco: si risalva subito,
+        // cosi' alla riapertura non ricompare il placeholder vuoto.
+        if (lyrics.isNotBlank()) saveNowAsync()
     }
 
     val activity = context as? android.app.Activity

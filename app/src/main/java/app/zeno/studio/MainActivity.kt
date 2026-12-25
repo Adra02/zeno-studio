@@ -97,42 +97,61 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** Estrae uri/testo/titolo da un intent di condivisione. */
+/**
+ * Estrae uri/testo/titolo da un intent di condivisione.
+ * Ogni estrazione ha un ripiego: se l'API tipizzata (API 33+) o un
+ * extra falliscono su un telefono, testo e file si recuperano dagli
+ * altri posti dove ZENO li mette (EXTRA_STREAM, ClipData, EXTRA_TEXT).
+ * Mai un unico runCatching che, fallendo, perde tutto in silenzio.
+ */
 fun sharedParts(intent: Intent): Triple<List<Uri>, String?, String?> {
     val uris = mutableListOf<Uri>()
-    runCatching {
-        when (intent.action) {
-            Intent.ACTION_SEND -> {
-                val uri = if (android.os.Build.VERSION.SDK_INT >= 33)
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                else @Suppress("DEPRECATION")
-                    intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-                uri?.let { uris += it }
-            }
-            Intent.ACTION_SEND_MULTIPLE -> {
-                val list = if (android.os.Build.VERSION.SDK_INT >= 33)
-                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                else @Suppress("DEPRECATION")
-                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
-                list?.let { uris += it.filterNotNull() }
-            }
-            Intent.ACTION_VIEW -> intent.data?.let { uris += it }
+    fun add(uri: Uri?) { if (uri != null && uri !in uris) uris += uri }
+    when (intent.action) {
+        Intent.ACTION_SEND -> {
+            val typed = if (android.os.Build.VERSION.SDK_INT >= 33) runCatching {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            }.getOrNull() else null
+            add(typed ?: runCatching {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            }.getOrNull())
         }
+        Intent.ACTION_SEND_MULTIPLE -> {
+            val typed = if (android.os.Build.VERSION.SDK_INT >= 33) runCatching {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            }.getOrNull() else null
+            val list = typed ?: runCatching {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+            }.getOrNull()
+            list?.forEach { add(it) }
+        }
+        Intent.ACTION_VIEW -> add(intent.data)
     }
+    add(intent.data)
     runCatching {
         val clip = intent.clipData
         if (clip != null) for (i in 0 until clip.itemCount) {
-            clip.getItemAt(i).uri?.let { if (it !in uris) uris += it }
+            add(clip.getItemAt(i).uri)
         }
     }
-    val extraText = runCatching {
-        intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-    }.getOrNull()?.takeIf { it.isNotBlank() } ?: runCatching {
-        val clip = intent.clipData
-        (0 until (clip?.itemCount ?: 0)).firstNotNullOfOrNull {
-            clip?.getItemAt(it)?.text?.toString()?.takeIf { t -> t.isNotBlank() }
-        }
-    }.getOrNull()
+    val extraText = listOf(
+        runCatching {
+            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        }.getOrNull(),
+        runCatching { intent.getStringExtra(Intent.EXTRA_TEXT) }.getOrNull(),
+        runCatching {
+            @Suppress("DEPRECATION")
+            (intent.extras?.get(Intent.EXTRA_TEXT) as? CharSequence)?.toString()
+        }.getOrNull(),
+        runCatching {
+            val clip = intent.clipData
+            (0 until (clip?.itemCount ?: 0)).firstNotNullOfOrNull {
+                clip?.getItemAt(it)?.text?.toString()
+            }
+        }.getOrNull(),
+    ).firstOrNull { !it.isNullOrBlank() }
     return Triple(uris, extraText,
         runCatching { intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString() }
             .getOrNull())
@@ -198,7 +217,13 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
                     }
                     engine.stopAll(); refresh()
                     val reloaded = withContext(Dispatchers.IO) { store.load(imported.id) }
-                    openProject = if (reloaded != null && reloaded.lyrics.isNotBlank()) reloaded else imported
+                    // Si apre la copia col testo piu' completo tra quella
+                    // importata e quella riletta da disco: mai placeholder
+                    // se una delle due ha il testo vero.
+                    openProject = imported.apply {
+                        lyrics = Logic.mergeLyrics(
+                            reloaded?.lyrics.orEmpty(), imported.lyrics)
+                    }
                     message = ""
                 }.onFailure { message = "Import non riuscito: ${it.message}" }
             }

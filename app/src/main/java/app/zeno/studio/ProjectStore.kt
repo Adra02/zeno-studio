@@ -84,8 +84,15 @@ class ProjectStore(context: Context) {
         if (p.id in deleted) return
         mix.sanitize()
         val d = dir(p.id)
+        // Mai azzerare il testo su disco con un salvataggio vuoto:
+        // la lista progetti e' leggera (lyrics="") e un autosave in
+        // gara con il caricamento non deve cancellare il testo vero.
+        val existing = runCatching {
+            File(d, "lyrics.txt").readText(Charsets.UTF_8)
+        }.getOrDefault("")
+        val toWrite = Logic.lyricsToSave(p.lyrics, existing)
         val tmp = File(d, "lyrics.txt.tmp")
-        tmp.writeText(p.lyrics, Charsets.UTF_8)
+        tmp.writeText(toWrite, Charsets.UTF_8)
         if (!tmp.renameTo(File(d, "lyrics.txt"))) {
             tmp.copyTo(File(d, "lyrics.txt"), overwrite = true); tmp.delete()
         }
@@ -258,6 +265,10 @@ class ProjectStore(context: Context) {
         val p = create(subject?.takeIf { it.isNotBlank() }?.take(60) ?: "Importato")
         try {
             var found = false
+            // Testo dichiarato da ZENO (EXTRA_TEXT o un file testo):
+            // se alla fine non c'e', l'import deve FALLIRE a voce alta,
+            // mai aprire un progetto col beat e il placeholder vuoto.
+            var textExpected = !extraText.isNullOrBlank()
             // EXTRA_TEXT di ZENO e' il testo vero: mai farlo sparire
             // dietro un file vuoto/illeggibile o una classificazione URI.
             if (!extraText.isNullOrBlank()) {
@@ -268,23 +279,38 @@ class ProjectStore(context: Context) {
                 val pathName = uri.lastPathSegment?.substringAfterLast('/').orEmpty()
                 val type = runCatching { context.contentResolver.getType(uri) }
                     .getOrNull() ?: ""
-                when {
-                    Logic.isTextImport(name, pathName, type) -> {
-                        val fromFile = runCatching { readTextUri(uri) }.getOrDefault("")
-                        if (fromFile.isNotBlank()) { p.lyrics = fromFile; found = true }
+                when (Logic.classifyImport(name, pathName, type)) {
+                    Logic.ImportKind.TEXT -> {
+                        textExpected = true
+                        // Due tentativi: un provider lento/occupato non
+                        // deve far sparire il testo in silenzio.
+                        val fromFile = runCatching { readTextUri(uri) }
+                            .recoverCatching { readTextUri(uri) }
+                            .getOrDefault("")
+                        // Vince la copia piu' completa (file o EXTRA_TEXT).
+                        p.lyrics = Logic.mergeLyrics(p.lyrics, fromFile)
+                        if (p.lyrics.isNotBlank()) found = true
                     }
-                    isAudioName(name) || isAudioName(pathName) || type.startsWith("audio/") -> {
+                    Logic.ImportKind.AUDIO -> {
                         copyUriTo(uri, beatFile(p.id)); p.beatName = name; found = true
                     }
-                    p.lyrics.isBlank() -> {
-                        // URI sconosciuto da ZENO: prova come testo, senza
-                        // toccare il beat e senza fallire tutto l'import.
-                        val fromFile = runCatching { readTextUri(uri) }.getOrDefault("")
-                        if (fromFile.isNotBlank()) { p.lyrics = fromFile; found = true }
+                    Logic.ImportKind.UNKNOWN -> {
+                        if (p.lyrics.isBlank()) {
+                            // URI sconosciuto da ZENO: prova come testo,
+                            // ma solo se e' testo vero, non binario.
+                            val fromFile = runCatching { readTextUri(uri) }
+                                .getOrDefault("")
+                            if (Logic.looksLikeText(fromFile)) {
+                                p.lyrics = fromFile; found = true
+                            }
+                        }
                     }
                 }
             }
             require(found) { "Nella condivisione non c'è testo né beat" }
+            require(!textExpected || p.lyrics.isNotBlank()) {
+                "Il testo da ZENO non è arrivato: riprova con Apri in Studio"
+            }
             if (subject.isNullOrBlank()) {
                 p.title = Logic.deriveTitle(p.lyrics) ?: p.title
             }
@@ -373,8 +399,7 @@ class ProjectStore(context: Context) {
     }
 
     fun isAudioName(name: String): Boolean =
-        listOf(".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac", ".bin")
-            .any { name.lowercase().endsWith(it) }
+        Logic.classifyImport(name, name, "") == Logic.ImportKind.AUDIO
 
     companion object {
         const val MAX_TEXT_BYTES = 512 * 1024
