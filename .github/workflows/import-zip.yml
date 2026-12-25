@@ -42,7 +42,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk studio.apk
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$BT/apksigner" verify --print-certs studio.apk | tee /tmp/certs.txt
-          grep -qi "a91f75e6a3fb0bc79e5f7faa76de0e9a6dcfbd5a75c9b9ca5d61f2ea2ba5b2a" /tmp/certs.txt
+          grep -qi "a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f" /tmp/certs.txt
           "$BT/aapt" dump badging studio.apk | tee /tmp/badging.txt
           grep -q "versionCode='14'" /tmp/badging.txt
           grep -q "versionName='0.14.0-prova'" /tmp/badging.txt
@@ -58,4 +58,4 @@ jobs:
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           set -eux
-          gh release create v0.14.0-prova studio.apk --title "Zeno Baby Studio 0.14.0-prova" --notes "Zeno Baby Studio 0.14.0-prova (versionCode 14). Import testo ZENO, testo scorribile non modificabile. APK studio.apk con firma stabile a91f75e6, verificata in Actions." --target main
+          gh release create v0.14.0-prova studio.apk --title "Zeno Baby Studio 0.14.0-prova" --notes "Zeno Baby Studio 0.14.0-prova (versionCode 14). Import testo ZENO, testo scorribile non modificabile. APK studio.apk con firma stabile a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f, verificata in Actions." --target main
