@@ -21,16 +21,11 @@ jobs:
           ROOT=$(find /tmp/src -name settings.gradle -o -name settings.gradle.kts | head -1)
           test -n "$ROOT"
           SRC=$(dirname "$ROOT")
-          echo "SRC=$SRC"
-          grep -R -n "0.12.0-prova" "$SRC" --exclude-dir=.git | head -n 50
-          grep -R -n -E "versionCode[^0-9]*12([^0-9]|$)" "$SRC" --exclude-dir=.git | head -n 50
-          grep -R -n "Zeno Baby Studio" "$SRC" --exclude-dir=.git | head -n 50 || true
-          grep -R -n -i -E "voce ?1|voce ?2|waveform|timeline" "$SRC" --exclude-dir=.git | head -n 80 || true
-          grep -R -n -i -E "signingConfig|storeFile|keyAlias|a91f75e6" "$SRC" --exclude-dir=.git | head -n 100 || true
-          find "$SRC" -type f \( -name '*.jks' -o -name '*.keystore' -o -name '*.p12' -o -name '*.pfx' \) -print
-          echo '--- android.yml nello ZIP ---'
-          cat "$SRC/.github/workflows/android.yml" || true
+          grep -R -n "0.12.0-prova" "$SRC" --exclude-dir=.git | head -n 20
+          grep -R -n -E "versionCode[^0-9]*12([^0-9]|$)" "$SRC" --exclude-dir=.git | head -n 20
           rsync -a --delete --exclude '.git' --exclude 'zeno-studio-separata-sorgente.zip' --exclude '.github/workflows/import-zip.yml' "$SRC"/ ./
+          echo '--- Logic.kt 110-210 ---'
+          find app/src -name Logic.kt -exec sh -c 'nl -ba "$1" | sed -n "110,210p"' _ {} \;
           mkdir -p .github/workflows
           python3 - <<'PY'
           import pathlib, textwrap
@@ -57,8 +52,8 @@ jobs:
                               gradle-version: '8.9'
                           - name: Test, compila e verifica firma stabile
                             run: |
-                              set -eux
-                              gradle testDebugUnitTest assembleDebug
+                              set -euxo pipefail
+                              gradle testDebugUnitTest assembleDebug 2>&1 | sed -E 's#/home/runner/work/[^ ]*/##g'
                               APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
                               test -n "$APK"
                               cp "$APK" studio.apk
@@ -91,7 +86,6 @@ jobs:
                     ''')
           pathlib.Path('.github/workflows/android.yml').write_text(content)
           PY
-          cat .github/workflows/android.yml
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -101,8 +95,8 @@ jobs:
           gradle-version: '8.9'
       - name: Test, compila e verifica firma stabile a91f75e6
         run: |
-          set -eux
-          gradle testDebugUnitTest assembleDebug
+          set -euxo pipefail
+          gradle testDebugUnitTest assembleDebug 2>&1 | sed -E 's#/home/runner/work/[^ ]*/##g'
           APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
           test -n "$APK"
           cp "$APK" studio.apk
