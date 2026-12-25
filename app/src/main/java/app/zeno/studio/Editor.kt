@@ -370,11 +370,11 @@ fun EditorScreen(store: ProjectStore, engine: AudioEngine, project: StudioProjec
                         if (engine.playing) engine.pause() else engine.play()
                         fxTick++
                     }.padding(horizontal = 16.dp, vertical = 10.dp))
-            Column(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SmallBtn("Beat") { beatLauncher.launch(arrayOf("audio/*")) }
                 SmallBtn("Testo") { textLauncher.launch(arrayOf("text/plain", "text/*")) }
             }
-            Column(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = { export(false) },
                     colors = ButtonDefaults.buttonColors(containerColor = Pink)) {
                     Text("Esporta", fontSize = 13.sp)
