@@ -114,6 +114,12 @@ fun sharedParts(intent: Intent): Triple<List<Uri>, String?, String?> {
             Intent.ACTION_VIEW -> intent.data?.let { uris += it }
         }
     }
+    runCatching {
+        val clip = intent.clipData
+        if (clip != null) for (i in 0 until clip.itemCount) {
+            clip.getItemAt(i).uri?.let { if (it !in uris) uris += it }
+        }
+    }
     return Triple(uris,
         runCatching { intent.getStringExtra(Intent.EXTRA_TEXT) }.getOrNull(),
         runCatching { intent.getStringExtra(Intent.EXTRA_SUBJECT) }.getOrNull())
@@ -131,6 +137,14 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
     var message by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     val importMutex = remember { Mutex() }
+    val updater = remember { GitHubUpdateChecker(context) }
+    var update by remember { mutableStateOf<StudioUpdateInfo?>(null) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            updater.checkForUpdate { if (it != null) update = it }
+            kotlinx.coroutines.delay(11 * 60 * 1000L)
+        }
+    }
 
     fun refresh() {
         appScope.launch(Dispatchers.IO) {
@@ -170,7 +184,7 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
                         }
                     }
                     engine.stopAll(); refresh()
-                    openProject = imported; message = ""
+                    openProject = withContext(Dispatchers.IO) { store.load(imported.id) } ?: imported; message = ""
                 }.onFailure { message = "Import non riuscito: ${it.message}" }
             }
         }
@@ -191,6 +205,22 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
     }
 
     val current = openProject
+    Column(Modifier.fillMaxSize()) {
+    update?.let { info ->
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(14.dp)).background(Panel).padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Aggiornamento ${info.versionName}", color = Color.White,
+                modifier = Modifier.weight(1f))
+            TextButton(onClick = { updater.downloadAndInstall(info) }) {
+                Text("Aggiorna", color = Blue, fontWeight = FontWeight.Bold)
+            }
+            TextButton(onClick = { updater.snooze(info.versionName); update = null }) {
+                Text("Dopo", color = Grey)
+            }
+        }
+    }
+    Box(Modifier.weight(1f)) {
     if (current == null) {
         HomeScreen(
             projects = projects, message = message,
@@ -233,6 +263,8 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
                 }
             }
         }
+    }
+    }
     }
 }
 

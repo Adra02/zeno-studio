@@ -8,7 +8,12 @@ import kotlin.math.roundToInt
 /** Logica pura (niente Android): testabile in unit test, leggera sul telefono. */
 object Logic {
     const val SAMPLE_RATE = 48000
-    const val LAYERS = 3 // Lead, Doppia, Sporche
+    const val LAYERS = 8 // massimo voci: Voce 1, Voce 2, ... aggiunte da Alessandro
+    const val DEFAULT_VOICES = 2
+    fun voiceName(index: Int) = "Voce ${index + 1}"
+    fun livePeakIndex(positionFrame: Long, totalFrames: Long, buckets: Int = 120): Int =
+        if (buckets <= 0) 0 else ((positionFrame.coerceAtLeast(0) * buckets) /
+            max(1L, totalFrames)).toInt().coerceIn(0, buckets - 1)
     const val COUNT_IN_MS = 3000L
 
     /** Unisce il take nel layer dalla posizione punch-in (sovrascrive da lì). */
@@ -100,145 +105,19 @@ object Logic {
         return out.toList()
     }
 
-    // ---- Registrazione a pezzi (spezzata comoda) ----
-
-    enum class PieceSize { BARRA, QUATTRO_BARRE, SEZIONE }
-
-    /** Un pezzo da registrare: barre di testo + intervallo sul beat. */
-    data class Piece(
-        val index: Int, val title: String, val bars: List<String>,
-        val startFrame: Long, val endFrame: Long,
-    )
-
     private fun isHeader(line: String): Boolean {
         val t = line.trim()
         if (t.startsWith("[") && t.endsWith("]") && t.length > 2) return true
-        // "Ritornello:" / "Strofa 1:" sì; una barra che finisce con ':' no.
         return t.endsWith(":") && t.length <= 30 &&
             t.dropLast(1).trim().split(Regex("\\s+")).size <= 3 &&
             !t.contains(',') && !t.contains('.')
     }
 
-    /** Titolo dal testo: prima barra vera, saltando le intestazioni sezione. */
+    /** Titolo dal testo: prima riga vera, saltando le intestazioni. */
     fun deriveTitle(lyrics: String): String? =
         lyrics.lines().map { it.trim().trim('\uFEFF') }
             .firstOrNull { it.isNotBlank() && !isHeader(it) }
             ?.take(60)?.takeIf { it.isNotBlank() }
-
-    /**
-     * Divide il testo in pezzi toccabili. [totalFrames] = durata beat (o
-     * stima): il tempo è distribuito in proporzione alla lunghezza delle
-     * barre (in rap le barre durano circa uguale). Senza testo: pezzi da
-     * ~8 s sul beat, così si registra spezzato anche senza lyrics.
-     */
-    fun pieces(lyrics: String, size: PieceSize, totalFrames: Long): List<Piece> {
-        val sections = mutableListOf<Pair<String, MutableList<String>>>()
-        var current = "Inizio" to mutableListOf<String>()
-        sections += current
-        for (raw in lyrics.lines()) {
-            val line = raw.trim()
-            if (line.isEmpty()) continue
-            if (isHeader(line)) {
-                current = line.trim('[', ']', ':').trim().ifBlank { "Sezione" } to
-                    mutableListOf()
-                sections += current
-            } else current.second += line
-        }
-        val groups = mutableListOf<Pair<String, List<String>>>()
-        for ((name, bars) in sections) {
-            if (bars.isEmpty()) continue
-            when (size) {
-                PieceSize.SEZIONE -> groups += name to bars.toList()
-                PieceSize.BARRA -> bars.forEachIndexed { i, b ->
-                    groups += "$name · barra ${i + 1}" to listOf(b)
-                }
-                PieceSize.QUATTRO_BARRE -> bars.chunked(4).forEachIndexed { i, chunk ->
-                    val from = i * 4 + 1
-                    groups += "$name · barre $from–${from + chunk.size - 1}" to chunk
-                }
-            }
-        }
-        val total = max(totalFrames, SAMPLE_RATE.toLong())
-        if (groups.isEmpty()) {
-            val chunk = 8L * SAMPLE_RATE
-            val count = max(1, ((total + chunk - 1) / chunk).toInt())
-            return (0 until count).map { i ->
-                Piece(i, "Pezzo ${i + 1}", emptyList(),
-                    i * chunk, min(total, (i + 1) * chunk))
-            }
-        }
-        val weights = groups.map { (_, bars) ->
-            bars.sumOf { max(10, it.length) }.toDouble()
-        }
-        val weightSum = weights.sum()
-        var acc = 0.0
-        var prevEnd = 0L
-        return groups.mapIndexed { i, (title, bars) ->
-            // Confini monotoni e dentro il beat: mai pezzi sovrapposti o
-            // oltre la fine, anche con tante barre su un beat corto.
-            val start = max(prevEnd, (total * acc / weightSum).toLong())
-                .coerceAtMost(max(0L, total - 1))
-            acc += weights[i]
-            val rawEnd = if (i == groups.lastIndex) total
-                else (total * acc / weightSum).toLong()
-            val end = rawEnd.coerceIn(start + 1, total)
-            prevEnd = end
-            Piece(i, title, bars, start, end)
-        }
-    }
-
-    /**
-     * Mette il take solo dentro il pezzo [startFrame, endFrame): fuori dal
-     * pezzo non tocca niente, dentro sostituisce tutto (rifai pulito).
-     * Micro-fade 5 ms ai bordi: niente click/tagli strani nell'unione.
-     */
-    fun mergePiece(
-        existing: ShortArray?, startFrame: Long, endFrame: Long,
-        take: ShortArray,
-    ): ShortArray {
-        if (take.isEmpty()) return existing ?: ShortArray(0)
-        val start = startFrame.coerceAtLeast(0L)
-        val room = endFrame - start
-        if (room <= 0) return existing ?: ShortArray(0)
-        require(start + min(take.size.toLong(), room) <= Int.MAX_VALUE) {
-            "Pezzo troppo lungo"
-        }
-        val len = min(take.size.toLong(), room).toInt()
-        val size = max(existing?.size?.toLong() ?: 0L, start + len).toInt()
-        val out = ShortArray(size)
-        if (existing != null) System.arraycopy(existing, 0, out, 0, existing.size)
-        // Svuota il pezzo prima: un rifai più corto non lascia code vecchie.
-        val clearEnd = min(size.toLong(), max(start + len, endFrame)).toInt()
-        for (i in start.toInt() until clearEnd) out[i] = 0
-        System.arraycopy(take, 0, out, start.toInt(), len)
-        val fade = min(240, len / 4) // 5 ms a 48 kHz
-        if (fade > 0) {
-            for (i in 0 until fade) {
-                val g = i.toFloat() / fade
-                out[start.toInt() + i] =
-                    (out[start.toInt() + i] * g).roundToInt().toShort()
-                val j = start.toInt() + len - 1 - i
-                out[j] = (out[j] * g).roundToInt().toShort()
-            }
-        }
-        return out
-    }
-
-    /** Vero se nel pezzo c'è già voce registrata (spunta "fatto"). */
-    fun rangeHasAudio(data: ShortArray?, startFrame: Long, endFrame: Long): Boolean {
-        if (data == null) return false
-        val from = startFrame.coerceIn(0, data.size.toLong()).toInt()
-        val to = endFrame.coerceIn(from.toLong(), data.size.toLong()).toInt()
-        // Passo adattivo: pezzi corti controllati fitti (una parola breve
-        // o piano non sfugge), pezzi lunghi a salti per restare istantanei.
-        val step = max(1, min(97, (to - from) / 4000))
-        var i = from
-        while (i < to) {
-            if (abs(data[i].toInt()) > 120) return true
-            i += step
-        }
-        return false
-    }
 
     fun sanitizeFileName(title: String, suffix: String): String {
         val base = title.replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim()
@@ -266,19 +145,18 @@ object Logic {
 /** Impostazioni mix salvate nel progetto: solo volumi/mute/monitor/conto. */
 data class MixSettings(
     var beatVol: Float = 100f,
-    val layerVol: FloatArray = floatArrayOf(100f, 85f, 90f),
+    val layerVol: FloatArray = FloatArray(Logic.LAYERS) { 100f },
     val layerMute: BooleanArray = BooleanArray(Logic.LAYERS),
     var monitorOn: Boolean = true,
     var monitorVol: Float = 80f,
     var countIn: Boolean = true,
     var selectedLayer: Int = 0,
-    var pieceSizeOrdinal: Int = 1, // QUATTRO_BARRE
-    var selectedPiece: Int = 0,
+    var voiceCount: Int = Logic.DEFAULT_VOICES,
 ) {
     fun copyFrom(o: MixSettings) {
         beatVol = o.beatVol; monitorOn = o.monitorOn; monitorVol = o.monitorVol
         countIn = o.countIn; selectedLayer = o.selectedLayer
-        pieceSizeOrdinal = o.pieceSizeOrdinal; selectedPiece = o.selectedPiece
+        voiceCount = o.voiceCount
         o.layerVol.copyInto(layerVol); o.layerMute.copyInto(layerMute)
         sanitize()
     }
@@ -291,7 +169,7 @@ data class MixSettings(
         monitorVol = vol(monitorVol, 80f)
         for (i in layerVol.indices) layerVol[i] = vol(layerVol[i], 100f)
         selectedLayer = selectedLayer.coerceIn(0, Logic.LAYERS - 1)
-        pieceSizeOrdinal = pieceSizeOrdinal.coerceIn(0, 2)
-        selectedPiece = selectedPiece.coerceAtLeast(0)
+        voiceCount = voiceCount.coerceIn(Logic.DEFAULT_VOICES, Logic.LAYERS)
+        selectedLayer = selectedLayer.coerceIn(0, voiceCount - 1)
     }
 }

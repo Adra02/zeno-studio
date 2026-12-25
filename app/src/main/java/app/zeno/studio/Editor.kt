@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,9 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,7 +76,7 @@ private val Red = Color(0xFFE5484D)
 private val Grey = Color(0xFF9A9AA0)
 private val Lime = Color(0xFFB7F04A)
 
-val LAYER_NAMES = listOf("Lead", "Doppia", "Sporche")
+// Voci numerate: doppie/sporche le fa Alessandro su Voce 2, Voce 3...
 
 /**
  * Editor semplice tipo Voloco nel posizionamento: barra Lyrics/Wave in
@@ -94,15 +92,12 @@ fun EditorScreen(
 ) {
     val context = LocalContext.current
     var title by remember(project.id) { mutableStateOf(project.title) }
-    var lyrics by remember(project.id) { mutableStateOf("") }
+    var lyrics by remember(project.id) { mutableStateOf(project.lyrics) }
     var beatName by remember(project.id) { mutableStateOf(project.beatName) }
-    var tab by remember { mutableIntStateOf(1) } // 0 Lyrics, 1 Pezzi, 2 Wave
-    var pieceSize by remember { mutableStateOf(Logic.PieceSize.QUATTRO_BARRE) }
-    var selectedPiece by remember { mutableIntStateOf(0) }
-    var pendingPiece by remember { mutableStateOf<Logic.Piece?>(null) }
-    var advanceToPiece by remember { mutableIntStateOf(-1) }
-    var listenUntilMs by remember { mutableLongStateOf(-1L) }
+    var tab by remember(project.id) { mutableIntStateOf(0) } // apre sul Testo: si vede subito
+    var lastPunchMs by remember { mutableLongStateOf(-1L) }
     var selectedLayer by remember { mutableIntStateOf(0) }
+    var voiceCount by remember { mutableIntStateOf(Logic.DEFAULT_VOICES) }
     var message by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf("Carico…") }
     var loaded by remember { mutableStateOf(false) }
@@ -211,15 +206,13 @@ fun EditorScreen(
         if (error == "Progetto non trovato") {
             message = error; busy = ""; return@LaunchedEffect
         }
-        selectedLayer = engine.mix.selectedLayer
+        voiceCount = engine.mix.voiceCount
+        selectedLayer = engine.mix.selectedLayer.coerceIn(0, voiceCount - 1)
         beatVol = engine.mix.beatVol
         layerVol = engine.mix.layerVol[selectedLayer]
         monitorVol = engine.mix.monitorVol
         monitorOn = engine.mix.monitorOn
         countIn = engine.mix.countIn
-        pieceSize = Logic.PieceSize.entries
-            .getOrElse(engine.mix.pieceSizeOrdinal) { Logic.PieceSize.QUATTRO_BARRE }
-        selectedPiece = engine.mix.selectedPiece
         hasUndo = withContext(Dispatchers.IO) { store.hasUndo(project.id, selectedLayer) }
         if (error.isNotBlank()) message = error
         dataTick++; loaded = true; busy = ""
@@ -256,8 +249,6 @@ fun EditorScreen(
         engine.onRecordingStopped = { layer, start, samples ->
             // Pezzo catturato ORA: un nuovo record non deve cambiare
             // dove va a finire questo take mentre si salva su IO.
-            val pieceAtStop = pendingPiece
-            val endPos = engine.positionFrames
             savingTake = true
             appScope.launch(Dispatchers.IO) {
                 var failure: String? = null
@@ -271,12 +262,7 @@ fun EditorScreen(
                                 Wav.readMono(store.layerFile(project.id, layer))
                             }.getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
                         store.stashUndo(project.id, layer, base)
-                        val merged = if (pieceAtStop != null) {
-                            // Solo dentro il pezzo, dai primi campioni:
-                            // l'eccesso è coda di stop, non anticipo.
-                            Logic.mergePiece(base, pieceAtStop.startFrame,
-                                pieceAtStop.endFrame, samples)
-                        } else Logic.mergeTake(base, start, samples)
+                        val merged = Logic.mergeTake(base, start, samples)
                         Wav.writeMono(store.layerFile(project.id, layer), merged)
                         if (engine.activeProjectId == project.id) {
                             engine.layers[layer] = merged
@@ -292,17 +278,9 @@ fun EditorScreen(
                     engine.takeSaving = false
                     if (failure != null) {
                         message = "Take non salvato: $failure"
-                    } else if (pieceAtStop != null && samples.isNotEmpty() &&
-                        !pendingBack && engine.activeProjectId == project.id) {
-                        // Pezzo finito tutto: passa al prossimo da solo.
-                        // Stop a mano prima: resta qui per Ascolta/Rifai.
-                        if (endPos >= pieceAtStop.endFrame - 4800) {
-                            advanceToPiece = pieceAtStop.index + 1
-                        } else {
-                            message = "Pezzo fermato: Ascolta, Rifai o Pezzo ›"
-                        }
+                    } else if (samples.isNotEmpty()) {
+                        message = "Take salvato ✓ Muovi la timeline e continua da dove vuoi"
                     }
-                    if (pendingPiece === pieceAtStop) pendingPiece = null
                     if (layer == selectedLayer) hasUndo = samples.isNotEmpty()
                     dataTick++; tick = System.currentTimeMillis()
                     if (busy == "Salvo il take…") busy = ""
@@ -449,37 +427,6 @@ fun EditorScreen(
             message = "Serve il permesso microfono per registrare"
         }
     }
-    val durForPieces = engine.durationMs()
-    val pieces = remember(lyrics, pieceSize, durForPieces) {
-        val bars = lyrics.lines().count { it.isNotBlank() }
-        val total = if (durForPieces > 0) durForPieces * Logic.SAMPLE_RATE / 1000
-            else max(8L, bars * 4L) * Logic.SAMPLE_RATE
-        Logic.pieces(lyrics, pieceSize, total)
-    }
-    fun selectPiece(index: Int) {
-        if (pieces.isEmpty() || savingTake) return
-        selectedPiece = index.coerceIn(0, pieces.lastIndex)
-        engine.mix.selectedPiece = selectedPiece
-        listenUntilMs = -1L
-        autosave()
-        if (!engine.recording) {
-            engine.pause()
-            engine.seekMs(pieces[selectedPiece].startFrame * 1000 / Logic.SAMPLE_RATE)
-            tick = System.currentTimeMillis()
-        }
-    }
-    LaunchedEffect(advanceToPiece, pieces.size) {
-        if (advanceToPiece >= 0) {
-            if (advanceToPiece <= pieces.lastIndex) {
-                selectPiece(advanceToPiece)
-                message = "Pezzo fatto ✓ Ora: ${pieces[advanceToPiece].title}"
-            } else message = "Ultimo pezzo fatto ✓"
-            advanceToPiece = -1
-        }
-    }
-    LaunchedEffect(pieces.size) {
-        if (selectedPiece > pieces.lastIndex) selectedPiece = max(0, pieces.lastIndex)
-    }
     fun toggleRecord() {
         if (!loaded || busy.isNotBlank() || savingTake) return
         if (engine.recording) { engine.stopRecording(); return }
@@ -492,22 +439,11 @@ fun EditorScreen(
             runCatching { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
             return
         }
-        listenUntilMs = -1L
         engine.mix.selectedLayer = selectedLayer
-        val piece = if (tab == 1) pieces.getOrNull(selectedPiece) else null
-        if (piece != null) {
-            engine.pause()
-            engine.seekMs(piece.startFrame * 1000 / Logic.SAMPLE_RATE)
-            pendingPiece = piece
-        }
-        val prevCountIn = engine.mix.countIn
-        if (piece != null) engine.mix.countIn = true // a pezzi: conto sempre
-        val started = engine.startRecording(selectedLayer,
-            piece?.endFrame ?: Long.MAX_VALUE)
-        engine.mix.countIn = prevCountIn
+        lastPunchMs = engine.positionMs()
+        val started = engine.startRecording(selectedLayer)
         if (started) autosave()
         if (!started) {
-            pendingPiece = null
             message = engine.lastError.ifBlank { "Microfono non disponibile" }
         } else {
             message = if (monitorOn && !engine.wiredHeadphones())
@@ -522,6 +458,7 @@ fun EditorScreen(
         }
     }
     fun selectLayer(layer: Int) {
+        if (layer !in 0 until voiceCount) return
         selectedLayer = layer
         engine.mix.selectedLayer = layer
         layerVol = engine.mix.layerVol[layer]
@@ -537,16 +474,6 @@ fun EditorScreen(
     @Suppress("UNUSED_EXPRESSION") tick
     @Suppress("UNUSED_EXPRESSION") dataTick
     val countLeft = engine.countInLeft()
-    LaunchedEffect(tick) {
-        if (listenUntilMs > 0 && !engine.recording &&
-            engine.positionMs() >= listenUntilMs) {
-            engine.pause(); listenUntilMs = -1L
-            pieces.getOrNull(selectedPiece)?.let {
-                engine.seekMs(it.startFrame * 1000 / Logic.SAMPLE_RATE)
-            }
-        }
-    }
-
     Box(Modifier.fillMaxSize().background(Bg)) {
         Column(Modifier.fillMaxSize()) {
             // Barra alta: indietro, Lyrics|Wave, Beat/Testo
@@ -555,7 +482,7 @@ fun EditorScreen(
                 Text("‹", color = Color.White, fontSize = 30.sp,
                     modifier = Modifier.clickable { requestBack() }.padding(end = 10.dp))
                 Row(Modifier.clip(RoundedCornerShape(50)).background(Panel2)) {
-                    listOf(0 to "Lyrics", 1 to "Pezzi", 2 to "Wave").forEach { (v, label) ->
+                    listOf(0 to "Testo", 1 to "Timeline").forEach { (v, label) ->
                         Text(label, color = if (tab == v) Color.White else Grey,
                             fontSize = 14.sp,
                             modifier = Modifier.clip(RoundedCornerShape(50))
@@ -585,7 +512,7 @@ fun EditorScreen(
             Text(
                 "${fmtMs(posMs)} / ${fmtMs(durMs)}" +
                     (if (beatName.isNotBlank()) " · $beatName" else "") +
-                    if (engine.recording) " · ● REC ${LAYER_NAMES[selectedLayer]}" else "",
+                    if (engine.recording) " · ● REC ${Logic.voiceName(selectedLayer)}" else "",
                 color = if (engine.recording) Red else Grey, fontSize = 13.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
@@ -593,8 +520,9 @@ fun EditorScreen(
             // Layer sempre visibili: il record va su quello scelto
             Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                LAYER_NAMES.forEachIndexed { i, name ->
-                    Text(name + if (engine.mix.layerMute[i] == true) " · muto" else "",
+                for (i in 0 until voiceCount) {
+                    Text(Logic.voiceName(i) +
+                        if (engine.mix.layerMute.getOrElse(i) { false }) " · muto" else "",
                         color = if (selectedLayer == i) Color.Black else Color.White,
                         fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.clip(RoundedCornerShape(50))
@@ -602,53 +530,73 @@ fun EditorScreen(
                             .clickable { if (!engine.recording) selectLayer(i) }
                             .padding(horizontal = 14.dp, vertical = 7.dp))
                 }
+                if (voiceCount < Logic.LAYERS) {
+                    Text("+ Aggiungi voce", color = Lime, fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(RoundedCornerShape(50))
+                            .background(Panel2)
+                            .clickable {
+                                if (!engine.recording && loaded) {
+                                    voiceCount++
+                                    engine.mix.voiceCount = voiceCount
+                                    selectLayer(voiceCount - 1)
+                                }
+                            }.padding(horizontal = 14.dp, vertical = 7.dp))
+                }
             }
+            // Waveform della voce scelta SEMPRE visibile: in diretta
+            // mentre registri, salvata dopo lo stop.
+            VoiceWaveStrip(
+                name = Logic.voiceName(selectedLayer),
+                peaks = if (engine.recording &&
+                    engine.recordingLayer == selectedLayer)
+                    engine.livePeaks.toList()
+                    else engine.layerPeaks[selectedLayer] ?: emptyList(),
+                recording = engine.recording &&
+                    engine.recordingLayer == selectedLayer,
+                progress = progress,
+                tick = tick,
+            )
 
             if (tab == 0) {
                 LyricsPane(lyrics, Modifier.fillMaxWidth().weight(1f).padding(12.dp)) {
                     lyrics = it; autosave()
                 }
-            } else if (tab == 1) {
-                PiecesPane(
-                    pieces = pieces, selected = selectedPiece,
-                    layerData = engine.layers[selectedLayer],
-                    layerName = LAYER_NAMES[selectedLayer],
-                    dataTick = dataTick, recording = engine.recording,
-                    pieceSize = pieceSize,
-                    onSize = {
-                        if (!engine.recording && !savingTake) {
-                            pieceSize = it; selectedPiece = 0
-                            engine.mix.pieceSizeOrdinal = it.ordinal
-                            engine.mix.selectedPiece = 0
-                            autosave()
-                        }
-                    },
-                    onSelect = { selectPiece(it) },
-                    onPrev = { selectPiece(selectedPiece - 1) },
-                    onNext = { selectPiece(selectedPiece + 1) },
-                    onRedo = { if (!engine.recording) toggleRecord() },
-                    onListen = {
-                        if (!engine.recording) pieces.getOrNull(selectedPiece)?.let { pc ->
-                            engine.seekMs(pc.startFrame * 1000 / Logic.SAMPLE_RATE)
-                            listenUntilMs = pc.endFrame * 1000 / Logic.SAMPLE_RATE
-                            engine.play(); tick = System.currentTimeMillis()
-                        }
-                    },
-                    onRecordStop = { toggleRecord() },
-                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp),
-                )
+                Text("Tocca Timeline, muovi beat e voci al punto preciso, registra e ferma tu.",
+                    color = Grey, fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             } else {
-                Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)
-                    .verticalScroll(rememberScrollState())) {
-                    for (layer in 0 until Logic.LAYERS) {
+                Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp).verticalScroll(rememberScrollState())) {
+                    Text("Muovi la linea bianca su beat o voci: riparti e continua dal punto preciso.",
+                        color = Grey, fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 4.dp)) {
+                        SmallBtn("⏮ Inizio") {
+                            if (!engine.recording) { engine.pause(); engine.seekMs(0); tick = System.currentTimeMillis() }
+                        }
+                        SmallBtn("−5 s") {
+                            if (!engine.recording) { engine.pause(); engine.seekMs(max(0L, posMs - 5000)); tick = System.currentTimeMillis() }
+                        }
+                        SmallBtn("+5 s") {
+                            if (!engine.recording) { engine.pause(); engine.seekMs(minOf(durMs, posMs + 5000)); tick = System.currentTimeMillis() }
+                        }
+                        if (lastPunchMs >= 0) SmallBtn("↻ Rifai da lì") {
+                            if (!engine.recording && !savingTake) {
+                                engine.pause(); engine.seekMs(lastPunchMs)
+                                tick = System.currentTimeMillis(); toggleRecord()
+                            }
+                        }
+                    }
+                    for (layer in 0 until voiceCount) {
                         LaneRow(
-                            name = LAYER_NAMES[layer],
+                            name = Logic.voiceName(layer),
                             peaks = engine.layerPeaks[layer] ?: emptyList(),
                             selected = selectedLayer == layer,
                             muted = engine.mix.layerMute[layer],
                             progress = progress,
                             onSelect = { if (!engine.recording) selectLayer(layer) },
-                            onSeek = { if (!engine.recording) engine.seekMs((it * durMs).toLong()) },
+                            onSeek = { if (!engine.recording) { engine.seekMs((it * durMs).toLong()); tick = System.currentTimeMillis() } },
                             onMute = {
                                 engine.mix.layerMute[layer] = !engine.mix.layerMute[layer]
                                 dataTick++; autosave()
@@ -661,7 +609,7 @@ fun EditorScreen(
                         selected = false, muted = false, isBeat = true,
                         progress = progress,
                         onSelect = {},
-                        onSeek = { if (!engine.recording) engine.seekMs((it * durMs).toLong()) },
+                        onSeek = { if (!engine.recording) { engine.seekMs((it * durMs).toLong()); tick = System.currentTimeMillis() } },
                         onMute = {},
                     )
                     Row(Modifier.padding(vertical = 6.dp),
@@ -719,7 +667,7 @@ fun EditorScreen(
                 MixSlider("Volume beat", beatVol) {
                     beatVol = it; engine.mix.beatVol = it; autosave()
                 }
-                MixSlider("Volume ${LAYER_NAMES[selectedLayer]}", layerVol) {
+                MixSlider("Volume ${Logic.voiceName(selectedLayer)}", layerVol) {
                     layerVol = it; engine.mix.layerVol[selectedLayer] = it; autosave()
                 }
                 MixSlider("Monitor cuffie", monitorVol) {
@@ -752,14 +700,8 @@ fun EditorScreen(
                 color = Grey, fontSize = 11.sp,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
-            if (engine.recording) {
-                LinearProgressIndicator(
-                    progress = { engine.inputLevel.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    color = if (engine.inputLevel > 0.9f) Red else Lime,
-                    trackColor = Panel2,
-                )
-            }
+            // Niente barra livello rossa: la voce si vede già nella
+            // waveform sempre visibile qui sopra, anche in diretta.
 
             // Barra bassa: monitor, conto, record, play, inizio, export
             Row(Modifier.fillMaxWidth().padding(12.dp),
@@ -802,7 +744,6 @@ fun EditorScreen(
                     modifier = Modifier.clip(CircleShape).background(Panel2)
                         .clickable {
                             if (!loaded || engine.recording) return@clickable
-                            listenUntilMs = -1L
                             if (engine.playing) engine.pause()
                             else if (engine.totalFrames > 0) engine.play()
                             else message = "Metti un beat o registra prima"
@@ -812,8 +753,7 @@ fun EditorScreen(
                     modifier = Modifier.clip(CircleShape).background(Panel2)
                         .clickable {
                             if (!engine.recording) {
-                                listenUntilMs = -1L
-                                engine.pause(); engine.seekMs(0)
+                                    engine.pause(); engine.seekMs(0)
                                 tick = System.currentTimeMillis()
                             }
                         }.padding(horizontal = 12.dp, vertical = 10.dp))
@@ -900,6 +840,39 @@ private fun copyExportTo(
     }
 }
 
+
+@Composable
+private fun VoiceWaveStrip(name: String, peaks: List<Float>,
+                           recording: Boolean, progress: Float, tick: Long) {
+    @Suppress("UNUSED_EXPRESSION") tick // ridisegna in diretta
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
+        .clip(RoundedCornerShape(12.dp)).background(Panel).padding(10.dp)) {
+        Text(if (recording) "● $name — la tua voce" else name,
+            color = if (recording) Red else Color.White, fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold)
+        Box(Modifier.fillMaxWidth().height(52.dp)) {
+            Canvas(Modifier.fillMaxSize()) {
+                val midY = size.height / 2
+                if (peaks.isEmpty() || peaks.all { it <= 0f }) {
+                    drawLine(Grey.copy(alpha = 0.5f), Offset(0f, midY),
+                        Offset(size.width, midY), 2f)
+                } else {
+                    val step = size.width / peaks.size
+                    peaks.forEachIndexed { i, peak ->
+                        val h = max(2f, peak.coerceIn(0f, 1f) * size.height)
+                        drawLine(Lime,
+                            Offset(i * step + step / 2, midY - h / 2),
+                            Offset(i * step + step / 2, midY + h / 2),
+                            max(1.5f, step * 0.6f))
+                    }
+                }
+                val x = progress.coerceIn(0f, 1f) * size.width
+                drawLine(Color.White, Offset(x, 0f), Offset(x, size.height), 2.5f)
+            }
+        }
+    }
+}
+
 @Composable
 private fun LyricsPane(lyrics: String, modifier: Modifier, onChange: (String) -> Unit) {
     OutlinedTextField(
@@ -966,10 +939,16 @@ fun LaneRow(
                 Text("beat", color = Grey, fontSize = 11.sp)
             }
         }
-        Box(Modifier.fillMaxWidth().height(44.dp)
+        Box(Modifier.fillMaxWidth().height(64.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     currentOnSeek((offset.x / size.width).coerceIn(0f, 1f))
+                }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    currentOnSeek((change.position.x / size.width).coerceIn(0f, 1f))
                 }
             }) {
             Canvas(Modifier.fillMaxSize()) {
@@ -997,99 +976,3 @@ fun LaneRow(
 }
 
 
-@Composable
-private fun PiecesPane(
-    pieces: List<Logic.Piece>, selected: Int, layerData: ShortArray?,
-    layerName: String,
-    dataTick: Int, recording: Boolean, pieceSize: Logic.PieceSize,
-    onSize: (Logic.PieceSize) -> Unit, onSelect: (Int) -> Unit,
-    onPrev: () -> Unit, onNext: () -> Unit, onRedo: () -> Unit,
-    onListen: () -> Unit,
-    onRecordStop: () -> Unit, modifier: Modifier,
-) {
-    val done = remember(dataTick, layerData, pieces) {
-        pieces.map { Logic.rangeHasAudio(layerData, it.startFrame, it.endFrame) }
-    }
-    Column(modifier) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(vertical = 6.dp)) {
-            listOf(Logic.PieceSize.BARRA to "Barra",
-                Logic.PieceSize.QUATTRO_BARRE to "4 barre",
-                Logic.PieceSize.SEZIONE to "Sezione").forEach { (size, label) ->
-                Text(label,
-                    color = if (pieceSize == size) Color.Black else Color.White,
-                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clip(RoundedCornerShape(50))
-                        .background(if (pieceSize == size) Lime else Panel2)
-                        .clickable { onSize(size) }
-                        .padding(horizontal = 14.dp, vertical = 7.dp))
-            }
-            Spacer(Modifier.weight(1f))
-            Text("${done.count { it }}/${pieces.size} fatti · $layerName",
-                color = Grey,
-                fontSize = 13.sp, modifier = Modifier.padding(top = 7.dp))
-        }
-        val listState = rememberLazyListState()
-        LaunchedEffect(selected, pieces.size) {
-            if (selected in pieces.indices) {
-                runCatching { listState.animateScrollToItem(selected) }
-            }
-        }
-        LazyColumn(Modifier.weight(1f), state = listState,
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            itemsIndexed(pieces, key = { _, piece -> piece.index }) { i, piece ->
-                val isSel = i == selected
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .background(if (isSel) Color(0xFF22330F) else Panel)
-                    .border(if (isSel) 2.dp else 1.dp,
-                        if (isSel) Lime else Panel2, RoundedCornerShape(14.dp))
-                    .clickable { if (!recording) onSelect(i) }
-                    .padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(piece.title, color = Color.White, fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f))
-                        Text(
-                            "${fmtMs(piece.startFrame * 1000 / Logic.SAMPLE_RATE)}–" +
-                                fmtMs(piece.endFrame * 1000 / Logic.SAMPLE_RATE),
-                            color = Grey, fontSize = 12.sp)
-                        if (done.getOrElse(i) { false }) {
-                            Text("  ✓", color = Lime, fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    if (piece.bars.isNotEmpty()) {
-                        Text(piece.bars.joinToString("\n"),
-                            color = if (isSel) Color.White else Grey,
-                            fontSize = if (isSel) 16.sp else 14.sp,
-                            lineHeight = if (isSel) 22.sp else 19.sp,
-                            // Pezzo scelto: testo intero, si legge tutto.
-                            maxLines = if (isSel) 60 else 6,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 4.dp))
-                    }
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            SmallBtn("‹ Pezzo") { if (!recording) onPrev() }
-            SmallBtn("▶ Ascolta") { onListen() }
-            SmallBtn("↻ Rifai") { onRedo() }
-            SmallBtn("Pezzo ›") { if (!recording) onNext() }
-            Spacer(Modifier.weight(1f))
-            Button(
-                onClick = onRecordStop,
-                colors = ButtonDefaults.buttonColors(containerColor = Red),
-            ) {
-                Text(if (recording) "■ Stop" else "● Registra pezzo",
-                    fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        Text("Tocca un pezzo, conto 3·2·1, registra solo quello: " +
-            "si ferma da solo a fine pezzo e passa al prossimo.",
-            color = Grey, fontSize = 12.sp,
-            modifier = Modifier.padding(bottom = 4.dp))
-    }
-}

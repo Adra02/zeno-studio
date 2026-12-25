@@ -10,13 +10,27 @@ android {
         applicationId = "app.zeno.studio"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.8.0-prova"
+        versionCode = 12
+        versionName = "0.12.0-prova"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
+    signingConfigs {
+        create("stableDebug") {
+            storeFile = file("../ci/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
     buildTypes {
-        release { isMinifyEnabled = false }
-        debug { isMinifyEnabled = false }
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("stableDebug")
+        }
+        debug {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("stableDebug")
+        }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

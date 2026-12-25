@@ -13,16 +13,9 @@ Nessun account, nessuna rete.
   beat (SEND_MULTIPLE mirato a `app.zeno.studio`); Studio crea il progetto
   e lo apre da solo, anche se era già aperta. Scelta progetto: pulsante Studio apre lista dentro ZENO, scelta lì, ritorno automatico testo+beat. Zip solo ripiego tecnico,
   pulsanti Beat/Testo separati, ricezione da Condividi.
-- **Registrazione a pezzi (spezzata comoda)**: scheda **Pezzi** (aperta di
-  default), testo diviso chiaro in pezzi toccabili — Barra / 4 barre /
-  Sezione — con tempi sul beat e spunta ✓ sui pezzi fatti. Tocca un
-  pezzo → conto 3·2·1 sempre → registra solo quel pezzo → si ferma da
-  solo a fine pezzo (o Stop grande) → passa al prossimo da solo.
-  **Ascolta** suona solo il pezzo, **Rifai** lo sostituisce pulito senza
-  code vecchie, unione con micro-fade 5 ms: niente click/tagli strani.
-  Senza testo: pezzi da ~8 s sul beat. Vale per Lead/Doppia/Sporche,
+- **Registrazione manuale spezzata**: timeline grande beat + Voce 1/Voce 2, muovi la linea al punto preciso, registra/stop/rifai tu senza aiuti.
   tutto manuale.
-- **Registrazione manuale** su 3 layer: Lead, Doppia, Sporche. Punch-in
+- **Registrazione manuale** su Voce 1, Voce 2 e voci aggiunte. Punch-in
   dalla posizione scelta sulla waveform, conto iniziale 3·2·1 (parte 3 s
   prima o silenzio contato a inizio traccia), take, annulla take,
   elimina take, mute per layer. Niente doppie/sporche automatiche.
@@ -55,10 +48,20 @@ Nessun account, nessuna rete.
 Correzioni da audit severo sul codice: race take/import/progetto nuovo,
 indietro durante caricamento, seek waveform, rifai allineato, vecchio
 take muto mentre registri, monitor che si spegne se stacchi le cuffie,
-beat WAV diretto, zip-bomb, undo sicuro, pezzi mai sovrapposti.
+beat WAV diretto, zip-bomb, undo sicuro, timeline manuale precisa.
 Verifica locale: logica pura compilata ed eseguita (harness), file
 non-Compose compilati contro android.jar; Gradle/Compose e telefono
 vero restano da verificare in CI/sul Mi 10 Pro.
+
+## Firma stabile 0.9.0-prova (vc9)
+
+Debug e release firmati con `ci/debug.keystore`, la stessa chiave stabile
+di ZENO (certificato SHA-256
+`a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f`).
+La CI verifica il certificato con apksigner e fallisce se cambia.
+Le build precedenti (chiave temporanea del runner GitHub) non si
+aggiornano sopra: disinstallare la vecchia Zeno Baby Studio una sola
+volta, poi gli aggiornamenti futuri si installano sopra senza perdere dati.
 
 ## Build
 
@@ -68,3 +71,11 @@ Gradle 8.9 in `~/workspace/tools/gradle-8.9`, compileSdk 34, minSdk 26,
 solo arm64-v8a. Blocco noto VM: il proxy egress resetta le connessioni
 TLS Java verso dl.google.com/plugins.gradle.org, quindi Gradle non
 risolve i plugin in locale (dettaglio nel report); in CI la rete è libera.
+
+
+0.10.0-prova: aggiornamento automatico GitHub, apre sul Testo, waveform voce sempre visibile/in diretta, Voce 1/Voce 2 + Aggiungi voce (max 8).
+
+0.11.0-prova: niente Pezzi/Barra/4 barre/Sezione; timeline manuale
+beat + Voce 1/Voce 2 scorribile al punto preciso, registra/stop/rifai tu.
+0.12.0-prova: eliminata la barra rossa livello in registrazione;
+waveform voce sempre visibile in lime, anche in diretta.

@@ -102,8 +102,7 @@ class ProjectStore(context: Context) {
         meta.setProperty("monitorVol", mix.monitorVol.toString())
         meta.setProperty("countIn", mix.countIn.toString())
         meta.setProperty("selectedLayer", mix.selectedLayer.toString())
-        meta.setProperty("pieceSizeOrdinal", mix.pieceSizeOrdinal.toString())
-        meta.setProperty("selectedPiece", mix.selectedPiece.toString())
+        meta.setProperty("voiceCount", mix.voiceCount.toString())
         val mtmp = File(d, "meta.properties.tmp")
         mtmp.outputStream().use { meta.store(it, "studio") }
         if (!mtmp.renameTo(File(d, "meta.properties"))) {
@@ -134,10 +133,12 @@ class ProjectStore(context: Context) {
         into.countIn = meta.getProperty("countIn")?.toBooleanStrictOrNull() ?: into.countIn
         into.selectedLayer = meta.getProperty("selectedLayer")?.toIntOrNull()
             ?.coerceIn(0, Logic.LAYERS - 1) ?: into.selectedLayer
-        into.pieceSizeOrdinal = meta.getProperty("pieceSizeOrdinal")?.toIntOrNull()
-            ?: into.pieceSizeOrdinal
-        into.selectedPiece = meta.getProperty("selectedPiece")?.toIntOrNull()
-            ?: into.selectedPiece
+        into.voiceCount = meta.getProperty("voiceCount")?.toIntOrNull()
+            ?: if ((2 until Logic.LAYERS).any { layerFile(id, it).isFile &&
+                    layerFile(id, it).length() > 44 }) {
+                (2 until Logic.LAYERS).last { layerFile(id, it).isFile &&
+                    layerFile(id, it).length() > 44 } + 1
+            } else Logic.DEFAULT_VOICES
         into.sanitize()
     }
 

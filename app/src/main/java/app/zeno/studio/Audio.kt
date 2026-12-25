@@ -404,6 +404,9 @@ class AudioEngine(context: Context) {
     @Volatile var underruns: Int = 0; private set
     @Volatile var monitorActive: Boolean = false; private set
     @Volatile var recordingLayer: Int = -1; private set
+    /** Waveform voce in diretta: 120 picchi aggiornati nel loop mic. */
+    @Volatile var livePeaks: FloatArray = FloatArray(120); private set
+    @Volatile var livePeakTick: Long = 0; private set
     // Un record loop alla volta: stop+record rapido non deve far
     // interferire il finally del vecchio col nuovo take.
     @Volatile private var recordBusy: Boolean = false
@@ -579,6 +582,7 @@ class AudioEngine(context: Context) {
         recordEndFrame = if (endFrame > punchFrame) endFrame else Long.MAX_VALUE
         positionFrames = Logic.countInStartFrame(punchFrame, mix.countIn)
         recordingLayer = layer
+        livePeaks = FloatArray(120); livePeakTick++
         recordBusy = true
         takeSaving = true // dall'inizio: import/back aspettano il salvataggio
         recording = true
@@ -619,6 +623,14 @@ class AudioEngine(context: Context) {
                     val a = abs(buf[i].toInt()); if (a > peak) peak = a
                 }
                 inputLevel = peak / 32768f
+                if (posBefore >= punchFrame) {
+                    val total = if (recordEndFrame != Long.MAX_VALUE)
+                        recordEndFrame else max(totalFrames, posBefore + block)
+                    val idx = Logic.livePeakIndex(posBefore, total)
+                    val v = peak / 32768f
+                    if (v > livePeaks[idx]) livePeaks[idx] = v
+                    livePeakTick++
+                }
                 // Cattura solo dal punch-in, tagliando il blocco a cavallo.
                 val skip = (punchFrame - posBefore).coerceIn(0L, read.toLong()).toInt()
                 val takeCount = read - skip

@@ -130,73 +130,10 @@ class LogicTest {
         }
     }
 
-    @Test fun pezziDaTestoBarraQuattroSezione() {
-        val lyrics = "[Strofa]\nuno due tre quattro\ncinque sei sette otto\n" +
-            "nove dieci undici dodici\ntredici quattordici quindici sedici\n" +
-            "[Ritornello]\nritorna ancora qui\nritorna ancora qui"
-        val total = 60L * Logic.SAMPLE_RATE
-        val quattro = Logic.pieces(lyrics, Logic.PieceSize.QUATTRO_BARRE, total)
-        assertEquals(2, quattro.size)
-        assertEquals(0L, quattro[0].startFrame)
-        assertEquals(total, quattro[1].endFrame)
-        assertEquals(quattro[0].endFrame, quattro[1].startFrame)
-        assertEquals(6, Logic.pieces(lyrics, Logic.PieceSize.BARRA, total).size)
-        val sezioni = Logic.pieces(lyrics, Logic.PieceSize.SEZIONE, total)
-        assertEquals(2, sezioni.size)
-        assertEquals("Ritornello", sezioni[1].title)
-        // senza testo: pezzi da 8 s sul beat
-        val vuoti = Logic.pieces("", Logic.PieceSize.QUATTRO_BARRE, total)
-        assertEquals(8, vuoti.size)
-        assertEquals(total, vuoti.last().endFrame)
+    @Test fun titoloSaltaIntestazioni() {
+        assertEquals("te lo dico chiaro:",
+            Logic.deriveTitle("[Strofa]\nte lo dico chiaro:\nquesta resta"))
     }
-
-    @Test fun mergePieceRifaiPulitoSenzaCodeNeClick() {
-        val existing = ShortArray(1000) { 1000 }
-        val take = ShortArray(100) { 5000 }
-        val out = Logic.mergePiece(existing, 200, 400, take)
-        assertEquals(1000, out[199].toInt()) // fuori pezzo intatto
-        assertEquals(0, out[200].toInt()) // fade-in: niente click
-        assertEquals(5000, out[250].toInt())
-        assertEquals(0, out[350].toInt()) // coda vecchia del pezzo cancellata
-        assertEquals(1000, out[400].toInt()) // dopo il pezzo intatto
-        assertTrue(Logic.rangeHasAudio(out, 200, 400))
-        assertTrue(!Logic.rangeHasAudio(ShortArray(100), 0, 100))
-        assertTrue(!Logic.rangeHasAudio(null, 0, 100))
-    }
-
-    @Test fun pezziMaiSovrappostiNeOltreBeat() {
-        // Tante barre su beat corto: confini monotoni dentro il totale.
-        val lyrics = (1..80).joinToString("\n") { "barra numero $it con parole" }
-        val total = 10L * Logic.SAMPLE_RATE
-        val pieces = Logic.pieces(lyrics, Logic.PieceSize.BARRA, total)
-        assertEquals(80, pieces.size)
-        assertEquals(0L, pieces.first().startFrame)
-        assertEquals(total, pieces.last().endFrame)
-        for (i in pieces.indices) {
-            assertTrue(pieces[i].startFrame < pieces[i].endFrame)
-            assertTrue(pieces[i].endFrame <= total)
-            if (i > 0) assertEquals(pieces[i - 1].endFrame, pieces[i].startFrame)
-        }
-    }
-
-    @Test fun barraCheFinisceConDuePuntiNonSparisce() {
-        val lyrics = "[Strofa]\nte lo dico chiaro:\nquesta barra resta\nRitornello:\nritorna qui"
-        val pieces = Logic.pieces(lyrics, Logic.PieceSize.SEZIONE,
-            60L * Logic.SAMPLE_RATE)
-        val allBars = pieces.flatMap { it.bars }
-        assertTrue(allBars.contains("te lo dico chiaro:"))
-        assertTrue(allBars.contains("questa barra resta"))
-        assertEquals("te lo dico chiaro:", Logic.deriveTitle(lyrics))
-    }
-
-    @Test fun mergePieceIntervalloVuotoNonToccaNiente() {
-        val existing = shortArrayOf(1, 2, 3)
-        assertArrayEquals(existing,
-            Logic.mergePiece(existing, 2, 2, shortArrayOf(9, 9)))
-        assertArrayEquals(existing,
-            Logic.mergePiece(existing, 3, 1, shortArrayOf(9, 9)))
-    }
-
     @Test fun mixEscludeLayerArmatoEVolumiCorrotti() {
         val out = ShortArray(2)
         Logic.mixBlock(out, 1, 0, shortArrayOf(1000, 1000), Float.NaN,
@@ -208,13 +145,21 @@ class LogicTest {
         assertArrayEquals(shortArrayOf(0, 0), out)
     }
 
-    @Test fun nomeFileConAccentiERangeAudioPiano() {
+    @Test fun vociNumerateEwaveformLive() {
+        assertEquals("Voce 1", Logic.voiceName(0))
+        assertEquals("Voce 2", Logic.voiceName(1))
+        assertEquals(0, Logic.livePeakIndex(0, 48000))
+        assertEquals(60, Logic.livePeakIndex(24000, 48000))
+        assertEquals(119, Logic.livePeakIndex(999999, 48000))
+        val m = MixSettings(voiceCount = 3, selectedLayer = 2); m.sanitize()
+        assertEquals(3, m.voiceCount); assertEquals(2, m.selectedLayer)
+    }
+
+    @Test fun nomeFileConAccenti() {
         assertEquals("Città mia.mp3", Logic.sanitizeFileName("Città mia!", ".mp3"))
-        val quiet = ShortArray(4800); quiet[100] = 500
-        assertTrue(Logic.rangeHasAudio(quiet, 0, 4800))
         val settings = MixSettings(beatVol = Float.NaN, selectedLayer = 99)
         settings.sanitize()
         assertEquals(100f, settings.beatVol)
-        assertEquals(2, settings.selectedLayer)
+        assertEquals(1, settings.selectedLayer) // solo Voce 1/2 di default
     }
 }
