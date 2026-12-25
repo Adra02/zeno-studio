@@ -50,7 +50,12 @@ jobs:
           rm -rf "$SRC/app/build" "$SRC/build" "$SRC/.gradle" "$SRC/local.properties"
           echo "--- Source root ---"
           ls -la "$SRC"
-          rsync -a --delete --exclude '.git' "$SRC"/ ./
+          echo "--- Workflows in ZIP ---"
+          ls -la "$SRC/.github/workflows" || true
+          rsync -a --delete --exclude '.git' --exclude '.github/workflows' "$SRC"/ ./
+          mkdir -p workflow-copy
+          cp -r "$SRC/.github/workflows/." workflow-copy/ || true
+          ls -la workflow-copy || true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
