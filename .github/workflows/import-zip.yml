@@ -21,7 +21,6 @@ jobs:
           test -f "$ZIP"
           mkdir -p /tmp/import /tmp/keep
           [ -f ci/debug.keystore ] && cp ci/debug.keystore /tmp/keep/debug.keystore || true
-          [ -f .github/workflows/android.yml ] && cp .github/workflows/android.yml /tmp/keep/android.yml || true
           unzip -q "$ZIP" -d /tmp/import
           ROOT=""
           for d in /tmp/import /tmp/import/* /tmp/import/*/* /tmp/import/*/*/*; do
@@ -32,16 +31,10 @@ jobs:
           ls -la "$ROOT"
           grep -q '0.21.0-prova' "$ROOT"/app/build.gradle*
           grep -Eq 'versionCode[[:space:]]*=[[:space:]]*21([^0-9]|$)' "$ROOT"/app/build.gradle*
-          rsync -a --delete --exclude '.git/' --exclude "$ZIP" --exclude '.github/workflows/import-zip.yml' --exclude 'ci/' "$ROOT"/ ./
-          mkdir -p ci .github/workflows
+          rsync -a --delete --exclude '.git/' --exclude '.github/' --exclude "$ZIP" --exclude 'ci/' "$ROOT"/ ./
+          mkdir -p ci
           [ -f /tmp/keep/debug.keystore ] && cp /tmp/keep/debug.keystore ci/debug.keystore || true
-          [ -f .github/workflows/android.yml ] || cp /tmp/keep/android.yml .github/workflows/android.yml
           test -f ci/debug.keystore
-          perl -i -pe 's/0\.\d+\.0-prova/0.21.0-prova/g' .github/workflows/android.yml
-          grep -q 'zeno-studio-separata-sorgente.zip' .github/workflows/android.yml || perl -i -pe 's/^(\s*)studio\.apk\s*$/$1studio.apk\n$1zeno-studio-separata-sorgente.zip/' .github/workflows/android.yml
-          perl -i -pe 's/^(\s*)body:.*/$1body: "Baby Studio 0.21.0-prova - blocco\/sblocco ogni voce, zoom sicuro. APK studio.apk e ZIP sorgente allegati."/' .github/workflows/android.yml
-          grep -n '0.21.0-prova\|studio.apk\|zeno-studio-separata' .github/workflows/android.yml
-          rm -f .github/workflows/import-zip.yml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
