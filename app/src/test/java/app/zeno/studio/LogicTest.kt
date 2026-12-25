@@ -23,15 +23,25 @@ class LogicTest {
         assertEquals(0, Logic.mergeTake(null, 0, ShortArray(0)).size)
     }
 
-    @Test fun contoInizialePartePrimaOSilenzioContato() {
-        val threeSec = 3L * Logic.SAMPLE_RATE
-        assertEquals(0L, Logic.countInStartFrame(threeSec, countIn = true))
-        assertEquals(-threeSec, Logic.countInStartFrame(0, countIn = true))
-        assertEquals(1000L, Logic.countInStartFrame(1000, countIn = false))
-        assertEquals(3, Logic.countInSecondsLeft(-threeSec, 0))
-        assertEquals(1, Logic.countInSecondsLeft(-1, 0))
-        assertEquals(0, Logic.countInSecondsLeft(0, 0))
-        assertEquals(0, Logic.countInSecondsLeft(500, 0))
+    @Test fun contoInizialeBeatETakeSoloAllaScadenza() {
+        val now = 10_000_000_000L
+        val deadline = Logic.countInDeadlineNanos(now, countIn = true)
+        assertEquals(now + 3_000_000_000L, deadline)
+        assertEquals(now, Logic.countInDeadlineNanos(now, countIn = false))
+        assertEquals(3, Logic.countInSecondsLeft(now, deadline))
+        assertEquals(2, Logic.countInSecondsLeft(now + 1_000_000_000L, deadline))
+        assertEquals(1, Logic.countInSecondsLeft(deadline - 1L, deadline))
+        assertEquals(0, Logic.countInSecondsLeft(deadline, deadline))
+        // Blocco interamente prima dello zero: tutto scartato.
+        assertEquals(512, Logic.countInSkipSamples(512, deadline - 1L, deadline))
+        // Blocco a cavallo: entra solo la parte dalla scadenza in poi.
+        val halfBlockNanos = 256L * 1_000_000_000L / Logic.SAMPLE_RATE
+        assertEquals(256, Logic.countInSkipSamples(
+            512, deadline + halfBlockNanos, deadline))
+        // Blocco dopo lo zero: nessun campione scartato.
+        assertEquals(0, Logic.countInSkipSamples(
+            512, deadline + 512L * 1_000_000_000L / Logic.SAMPLE_RATE,
+            deadline))
     }
 
     @Test fun mixSoloVolumiEMuteNessunEffetto() {
@@ -49,7 +59,7 @@ class LogicTest {
             floatArrayOf(50f, 100f, 100f),
             booleanArrayOf(false, false, true), voiceOnly = true)
         assertArrayEquals(shortArrayOf(250, 250, 250, 250), out)
-        // conto iniziale (posizione negativa): silenzio
+        // posizione negativa difensiva: silenzio
         Logic.mixBlock(out, 2, -100, beat, 100f, layers,
             floatArrayOf(100f, 100f, 100f), BooleanArray(3), voiceOnly = false)
         assertArrayEquals(shortArrayOf(0, 0, 0, 0), out)
@@ -153,6 +163,21 @@ class LogicTest {
         assertEquals(119, Logic.livePeakIndex(999999, 48000))
         val m = MixSettings(voiceCount = 3, selectedLayer = 2); m.sanitize()
         assertEquals(3, m.voiceCount); assertEquals(2, m.selectedLayer)
+    }
+
+    @Test fun takeVoce1SalvabileEwaveformVisibile() {
+        // Voce piano dal microfono telefono: take vero, non vuoto/silenzioso.
+        val take = ShortArray(4800) { i ->
+            if (i % 100 == 0) 300 else 40
+        }
+        val merged = Logic.mergeTake(null, 0, take)
+        assertEquals(take.size, merged.size)
+        assertEquals(300, Logic.takePeak(merged))
+        assertEquals(0, Logic.takePeak(ShortArray(100)))
+        val peaks = Logic.peaks(merged, 120, stereo = false)
+        val visible = Logic.displayPeaks(peaks)
+        assertTrue(visible.max() > 0.9f)
+        assertEquals(listOf(0f, 0f), Logic.displayPeaks(listOf(0f, 0f)))
     }
 
     @Test fun nomeFileConAccenti() {

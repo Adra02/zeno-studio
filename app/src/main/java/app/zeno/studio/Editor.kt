@@ -178,6 +178,20 @@ fun EditorScreen(
                 // progetto, questo caricamento non deve toccare il motore.
                 val mixLocal = MixSettings()
                 store.loadMix(project.id, mixLocal)
+                // Beat PRIMA di tutto (cache PCM): play/record immediati
+                // appena apri il progetto, layer dopo.
+                var beatLocal: BeatPcm? = null
+                val bf0 = store.beatFile(project.id)
+                if (bf0.isFile && bf0.length() > 0) {
+                    runCatching {
+                        beatLocal = BeatDecoder.decodeCached(
+                            bf0, full.beatName, store.beatCacheFile(project.id))
+                    }.onFailure { err = "Beat non leggibile: ${it.message}" }
+                    if (engine.activeProjectId == project.id && beatLocal != null) {
+                        engine.beat = beatLocal
+                        engine.warmUp()
+                    }
+                }
                 val layersLocal = arrayOfNulls<ShortArray>(Logic.LAYERS)
                 val peaksLocal = arrayOfNulls<List<Float>>(Logic.LAYERS)
                 for (i in 0 until Logic.LAYERS) {
@@ -187,12 +201,6 @@ fun EditorScreen(
                         else null
                     layersLocal[i] = data
                     peaksLocal[i] = data?.let { Logic.peaks(it, 120, stereo = false) }
-                }
-                var beatLocal: BeatPcm? = null
-                val bf = store.beatFile(project.id)
-                if (bf.isFile && bf.length() > 0) {
-                    runCatching { beatLocal = BeatDecoder.decode(bf, full.beatName) }
-                        .onFailure { err = "Beat non leggibile: ${it.message}" }
                 }
                 if (engine.activeProjectId == project.id) {
                     engine.mix.copyFrom(mixLocal)
@@ -264,8 +272,16 @@ fun EditorScreen(
             savingTake = true
             appScope.launch(Dispatchers.IO) {
                 var failure: String? = null
+                var silentTake = false
                 try {
-                    if (samples.isNotEmpty() && layer in 0 until Logic.LAYERS) {
+                    if (samples.isEmpty()) {
+                        failure = engine.lastError.ifBlank {
+                            "Nessuna voce registrata: controlla il microfono e riprova"
+                        }
+                    } else if (layer !in 0 until Logic.LAYERS) {
+                        failure = "Voce non valida: take non salvato"
+                    } else {
+                        silentTake = Logic.takePeak(samples) == 0
                         // Base dal file se il motore è già passato a un
                         // altro progetto: il take va nel suo progetto vero.
                         val stillActive = engine.activeProjectId == project.id
@@ -273,9 +289,19 @@ fun EditorScreen(
                             else runCatching {
                                 Wav.readMono(store.layerFile(project.id, layer))
                             }.getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
-                        store.stashUndo(project.id, layer, base)
+                        // L'annulla è secondario: un suo errore non deve
+                        // mai impedire il salvataggio del take vero.
+                        runCatching { store.stashUndo(project.id, layer, base) }
                         val merged = Logic.mergeTake(base, start, samples)
-                        Wav.writeMono(store.layerFile(project.id, layer), merged)
+                        val layerFile = store.layerFile(project.id, layer)
+                        Wav.writeMono(layerFile, merged)
+                        val saved = Wav.readMono(layerFile)
+                        check(saved.size == merged.size) {
+                            "file voce incompleto"
+                        }
+                        check(silentTake || Logic.takePeak(saved) > 0) {
+                            "file voce silenzioso"
+                        }
                         if (engine.activeProjectId == project.id) {
                             engine.layers[layer] = merged
                             engine.layerPeaks[layer] =
@@ -290,10 +316,15 @@ fun EditorScreen(
                     engine.takeSaving = false
                     if (failure != null) {
                         message = "Take non salvato: $failure"
+                    } else if (silentTake) {
+                        message = "Take salvato ma microfono silenzioso: " +
+                            "controlla permesso microfono e cuffie senza microfono"
                     } else if (samples.isNotEmpty()) {
                         message = "Take salvato ✓ Muovi la timeline e continua da dove vuoi"
                     }
-                    if (layer == selectedLayer) hasUndo = samples.isNotEmpty()
+                    if (layer == selectedLayer) {
+                        hasUndo = samples.isNotEmpty() && failure == null
+                    }
                     dataTick++; tick = System.currentTimeMillis()
                     if (busy == "Salvo il take…") busy = ""
                     if (pendingBack) {
@@ -562,8 +593,9 @@ fun EditorScreen(
                 name = Logic.voiceName(selectedLayer),
                 peaks = if (engine.recording &&
                     engine.recordingLayer == selectedLayer)
-                    engine.livePeaks.toList()
-                    else engine.layerPeaks[selectedLayer] ?: emptyList(),
+                    Logic.displayPeaks(engine.livePeaks.toList())
+                    else Logic.displayPeaks(
+                        engine.layerPeaks[selectedLayer] ?: emptyList()),
                 recording = engine.recording &&
                     engine.recordingLayer == selectedLayer,
                 progress = progress,
@@ -601,7 +633,8 @@ fun EditorScreen(
                     for (layer in 0 until voiceCount) {
                         LaneRow(
                             name = Logic.voiceName(layer),
-                            peaks = engine.layerPeaks[layer] ?: emptyList(),
+                            peaks = Logic.displayPeaks(
+                                engine.layerPeaks[layer] ?: emptyList()),
                             selected = selectedLayer == layer,
                             muted = engine.mix.layerMute[layer],
                             progress = progress,

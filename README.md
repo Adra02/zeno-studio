@@ -16,13 +16,13 @@ Nessun account, nessuna rete.
 - **Registrazione manuale spezzata**: timeline grande beat + Voce 1/Voce 2, muovi la linea al punto preciso, registra/stop/rifai tu senza aiuti.
   tutto manuale.
 - **Registrazione manuale** su Voce 1, Voce 2 e voci aggiunte. Punch-in
-  dalla posizione scelta sulla waveform, conto iniziale 3·2·1 (parte 3 s
-  prima o silenzio contato a inizio traccia), take, annulla take,
+  dalla posizione scelta sulla waveform, conto iniziale 3·2·1 in silenzio
+  (beat e registrazione partono insieme a fine conto, dal punto scelto), take, annulla take,
   elimina take, mute per layer. Niente doppie/sporche automatiche.
 - **Mix**: solo volume beat, volume layer, mute. Beat e voce mai
   processati.
 - **Monitor cuffie cablate**: voce pulita a bassa latenza
-  (AudioRecord `VOICE_PERFORMANCE` → AudioTrack low-latency, buffer
+  (AudioRecord `MIC` sul microfono integrato del telefono → AudioTrack low-latency, buffer
   minimi), solo con cuffie cablate/USB per evitare feedback e latenza
   Bluetooth. Latenza stimata e underrun mostrati in app: zero ritardo
   assoluto non esiste e non viene dichiarato.
@@ -80,6 +80,6 @@ beat + Voce 1/Voce 2 scorribile al punto preciso, registra/stop/rifai tu.
 0.12.0-prova: eliminata la barra rossa livello in registrazione;
 waveform voce sempre visibile in lime, anche in diretta.
 
-0.15.0-prova: testo importato scorribile e non modificabile, grande e chiaro.
+0.14.0-prova: testo importato scorribile e non modificabile, grande e chiaro.
 
 0.15.0-prova: fix testo da ZENO perso (beat presente, placeholder vuoto): classificazione testo/beat separata, EXTRA_TEXT e testo.txt uniti tenendo la copia piu completa, lettura testo con secondo tentativo, import che fallisce a voce alta se il testo dichiarato non arriva, salvataggio vuoto che non azzera lyrics.txt, estrazione intent con ripieghi.

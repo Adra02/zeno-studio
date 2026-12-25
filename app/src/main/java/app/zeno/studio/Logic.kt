@@ -91,24 +91,40 @@ object Logic {
     }
 
     /**
-     * Posizione da cui partire col conto iniziale: prima del punch-in se c'è
-     * spazio, altrimenti negativa (silenzio contato, il beat parte a 0).
+     * Scadenza conto iniziale. Durante il conto beat e take restano fermi
+     * sul punch-in scelto: partono insieme solo a questa scadenza.
      */
-    fun countInStartFrame(punchFrame: Long, countIn: Boolean): Long =
-        if (!countIn) punchFrame.coerceAtLeast(0L)
-        else punchFrame - COUNT_IN_MS * SAMPLE_RATE / 1000
+    fun countInDeadlineNanos(nowNanos: Long, countIn: Boolean): Long =
+        if (countIn) nowNanos + COUNT_IN_MS * 1_000_000L else nowNanos
 
-    /** Secondi di conto ancora da mostrare (3,2,1) o 0 se già al punch-in. */
-    fun countInSecondsLeft(positionFrame: Long, punchFrame: Long): Int {
-        val left = punchFrame - positionFrame
-        if (left <= 0) return 0
-        return ((left * 1000 / SAMPLE_RATE + 999) / 1000).toInt().coerceIn(1, 3)
+    /** Secondi di conto ancora da mostrare (3,2,1), 0 alla scadenza. */
+    fun countInSecondsLeft(nowNanos: Long, deadlineNanos: Long): Int {
+        val left = deadlineNanos - nowNanos
+        if (left <= 0L) return 0
+        return ((left + 999_999_999L) / 1_000_000_000L).toInt().coerceIn(1, 3)
+    }
+
+    /**
+     * Campioni microfono da scartare in un blocco letto durante il conto.
+     * Il microfono è già caldo per non perdere tempo alla scadenza, ma
+     * nessun campione prima della scadenza entra nel take o nel monitor.
+     */
+    fun countInSkipSamples(read: Int, readEndNanos: Long,
+                           deadlineNanos: Long): Int {
+        if (read <= 0 || deadlineNanos <= 0L) return 0
+        if (readEndNanos <= deadlineNanos) return read
+        val blockNanos = read.toLong() * 1_000_000_000L / SAMPLE_RATE
+        val readStartNanos = readEndNanos - blockNanos
+        if (readStartNanos >= deadlineNanos) return 0
+        val beforeDeadline = deadlineNanos - readStartNanos
+        val skip = (beforeDeadline * SAMPLE_RATE + 999_999_999L) /
+            1_000_000_000L
+        return skip.toInt().coerceIn(0, read)
     }
 
     /**
      * Mix di un blocco: beat (stereo, solo volume) + layer mono (volume/mute).
      * Nessun effetto. Scrive in [out] interleaved stereo, ritorna i frame.
-     * [posFrame] può essere negativo durante il conto iniziale (silenzio).
      */
     fun mixBlock(
         out: ShortArray, frames: Int, posFrame: Long,
@@ -164,6 +180,28 @@ object Logic {
             out[b] = m / 32768f
         }
         return out.toList()
+    }
+
+    /**
+     * Picchi voce per lo schermo: una voce registrata piano dal microfono
+     * del telefono deve comunque vedersi. Solo display, audio intatto.
+     */
+    fun displayPeaks(peaks: List<Float>): List<Float> {
+        val peak = peaks.maxOrNull() ?: return peaks
+        if (!peak.isFinite() || peak <= 0f) return peaks
+        val gain = min(30f, 0.95f / peak)
+        if (gain <= 1f) return peaks
+        return peaks.map { (it * gain).coerceIn(0f, 1f) }
+    }
+
+    /** Picco assoluto di un take, per distinguere vuoto da silenzioso. */
+    fun takePeak(samples: ShortArray): Int {
+        var peak = 0
+        for (sample in samples) {
+            val value = abs(sample.toInt())
+            if (value > peak) peak = value
+        }
+        return peak
     }
 
     private fun isHeader(line: String): Boolean {

@@ -33,6 +33,7 @@ class ProjectStore(context: Context) {
 
     fun dir(id: String) = File(base, id).apply { mkdirs() }
     fun beatFile(id: String) = File(dir(id), "beat.bin")
+    fun beatCacheFile(id: String) = File(dir(id), "beat.pcm")
     fun layerFile(id: String, layer: Int) = File(dir(id), "layer$layer.wav")
     fun layerBackup(id: String, layer: Int) = File(dir(id), "layer$layer.bak.wav")
     private fun undoMarker(id: String, layer: Int) = File(dir(id), "layer$layer.undo")

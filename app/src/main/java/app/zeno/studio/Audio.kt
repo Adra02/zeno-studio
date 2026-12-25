@@ -20,6 +20,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.LockSupport
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
@@ -40,6 +41,43 @@ class BeatPcm(val samples: ShortArray, val name: String) {
  */
 object BeatDecoder {
     private const val MAX_FRAMES = Logic.SAMPLE_RATE * 60 * 10
+
+    /**
+     * Beat già decodificato in cache PCM su disco: alla riapertura del
+     * progetto niente decodifica MP3, play/record partono subito.
+     * Cache valida solo se lunghezza+mtime del beat coincidono.
+     */
+    fun decodeCached(file: File, name: String, cache: File): BeatPcm {
+        val stamp = file.length().toString() + ":" + file.lastModified()
+        runCatching {
+            if (cache.isFile && cache.length() > 64) {
+                RandomAccessFile(cache, "r").use { raf ->
+                    val head = ByteArray(64); raf.readFully(head)
+                    val txt = String(head, Charsets.US_ASCII).trim()
+                    if (txt == "ZBPCM1:$stamp") {
+                        val bytes = (raf.length() - 64).toInt()
+                        val buf = ByteArray(bytes); raf.readFully(buf)
+                        val shorts = ShortArray(bytes / 2)
+                        ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
+                            .asShortBuffer().get(shorts)
+                        if (shorts.isNotEmpty()) return BeatPcm(shorts, name)
+                    }
+                }
+            }
+        }
+        val pcm = decode(file, name)
+        runCatching {
+            cache.parentFile?.mkdirs()
+            val tmp = File(cache.parentFile, "beat.pcm.tmp")
+            BufferedOutputStream(FileOutputStream(tmp)).use { out ->
+                out.write(("ZBPCM1:$stamp").padEnd(64, ' ')
+                    .toByteArray(Charsets.US_ASCII))
+                Wav.writeShorts(out, pcm.samples, pcm.samples.size)
+            }
+            if (!tmp.renameTo(cache)) { tmp.copyTo(cache, overwrite = true); tmp.delete() }
+        }
+        return pcm
+    }
 
     fun decode(file: File, name: String): BeatPcm {
         // WAV PCM (beat esportato da DAW/ZENO): MediaExtractor su alcuni
@@ -404,6 +442,8 @@ class AudioEngine(context: Context) {
     @Volatile var underruns: Int = 0; private set
     @Volatile var monitorActive: Boolean = false; private set
     @Volatile var recordingLayer: Int = -1; private set
+    /** Scadenza unica conto: prima di questo istante beat fermo e take vuoto. */
+    @Volatile private var countInDeadlineNanos: Long = 0L
     /** Waveform voce in diretta: 120 picchi aggiornati nel loop mic. */
     @Volatile var livePeaks: FloatArray = FloatArray(120); private set
     @Volatile var livePeakTick: Long = 0; private set
@@ -431,7 +471,8 @@ class AudioEngine(context: Context) {
     fun positionMs(): Long = max(0L, positionFrames) * 1000 / Logic.SAMPLE_RATE
     fun durationMs(): Long = totalFrames * 1000 / Logic.SAMPLE_RATE
     fun countInLeft(): Int =
-        if (recording) Logic.countInSecondsLeft(positionFrames, punchFrame) else 0
+        if (recording) Logic.countInSecondsLeft(
+            System.nanoTime(), countInDeadlineNanos) else 0
 
     fun wiredHeadphones(): Boolean {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -473,13 +514,41 @@ class AudioEngine(context: Context) {
         return builder.build()
     }
 
+    @Volatile private var preparedTrack: AudioTrack? = null
+
+    /** AudioTrack già pronta: al tocco Play/Record niente attesa creazione. */
+    fun warmUp() {
+        if (preparedTrack == null) {
+            preparedTrack = runCatching { newLowLatencyTrack() }.getOrNull()
+        }
+    }
+
     fun play() {
         if (playing) return
-        if (positionFrames >= totalFrames && totalFrames > 0) positionFrames = 0
+        // In registrazione il punto scelto non si sposta mai, neppure a fine beat.
+        if (!recording && positionFrames >= totalFrames && totalFrames > 0) {
+            positionFrames = 0
+        }
         playing = true
         val session = playSession.incrementAndGet()
-        Thread({ playbackLoop(session) }, "studio-play").apply {
+        val deadline = if (recording) countInDeadlineNanos else 0L
+        Thread({ playbackLoop(session, deadline) }, "studio-play").apply {
             priority = Thread.MAX_PRIORITY; isDaemon = true; start()
+        }
+    }
+
+    /** Attesa precisa ma interrompibile fino alla scadenza del conto. */
+    private fun awaitCountIn(session: Int, deadlineNanos: Long): Boolean {
+        while (true) {
+            if (playSession.get() != session) return false
+            val left = deadlineNanos - System.nanoTime()
+            if (left <= 0L) return recording || deadlineNanos == 0L
+            if (!recording) return false
+            if (left > 2_000_000L) {
+                LockSupport.parkNanos(min(left - 1_000_000L, 5_000_000L))
+            } else {
+                Thread.yield()
+            }
         }
     }
 
@@ -497,9 +566,9 @@ class AudioEngine(context: Context) {
         pause()
     }
 
-    private fun playbackLoop(session: Int) {
+    private fun playbackLoop(session: Int, countInDeadline: Long = 0L) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-        val track = try { newLowLatencyTrack() } catch (e: Exception) {
+        val track = try { preparedTrack ?: newLowLatencyTrack().also { preparedTrack = it } } catch (e: Exception) {
             lastError = "Audio non disponibile: ${e.message}"
             if (playSession.get() == session) playing = false
             return
@@ -509,6 +578,10 @@ class AudioEngine(context: Context) {
         var endedNaturally = false
         currentTrack = track
         try {
+            // Niente beat durante 3·2·1: track ferma e buffer vuoto fino
+            // alla stessa scadenza da cui parte la cattura del take.
+            runCatching { track.pause() }; runCatching { track.flush() }
+            if (!awaitCountIn(session, countInDeadline)) return
             track.play()
             while (playSession.get() == session) {
                 val pos = positionFrames
@@ -533,7 +606,9 @@ class AudioEngine(context: Context) {
             lastError = "Riproduzione fermata: ${e.message}"
         } finally {
             if (currentTrack === track) currentTrack = null
-            runCatching { track.stop() }; runCatching { track.release() }
+            // Track calda riutilizzabile: pausa+flush, niente ricreazione
+            // al prossimo play (partenza immediata).
+            runCatching { track.pause() }; runCatching { track.flush() }
             if (playSession.get() == session) {
                 playing = false
                 if (endedNaturally) onPlaybackEnded?.invoke()
@@ -541,24 +616,36 @@ class AudioEngine(context: Context) {
         }
     }
 
-    /** Voce pulita: UNPROCESSED se il telefono lo supporta davvero. */
-    private fun audioSource(): Int {
-        if (Build.VERSION.SDK_INT >= 24) {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            if (am?.getProperty(
-                    AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true") {
-                return MediaRecorder.AudioSource.UNPROCESSED
-            }
-        }
-        return if (Build.VERSION.SDK_INT >= 29)
-            MediaRecorder.AudioSource.VOICE_PERFORMANCE
-        else MediaRecorder.AudioSource.VOICE_RECOGNITION
+    /**
+     * Microfono del telefono, sempre. Le sorgenti speciali
+     * UNPROCESSED/VOICE_PERFORMANCE su alcuni Xiaomi si inizializzano ma
+     * consegnano silenzio; MIC è la sorgente affidabile per registrare.
+     * Il device integrato è forzato perché le cuffie cablate di
+     * Alessandro non hanno microfono e non devono rubare l'ingresso.
+     */
+    private fun newPhoneMicRecorder(bufferBytes: Int): AudioRecord {
+        val format = AudioFormat.Builder()
+            .setSampleRate(Logic.SAMPLE_RATE)
+            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .build()
+        val builder = AudioRecord.Builder()
+            .setAudioSource(MediaRecorder.AudioSource.MIC)
+            .setAudioFormat(format)
+            .setBufferSizeInBytes(bufferBytes)
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE)
+            as? AudioManager
+        val builtInMic = audioManager
+            ?.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+        if (builtInMic != null) builder.setPreferredDevice(builtInMic)
+        return builder.build()
     }
 
     /**
      * Registra sul layer scelto dal punch-in (posizione attuale).
-     * Col conto: parte 3 s prima (o silenzio contato se a inizio traccia),
-     * cattura solo dal punch-in. Ritorna false se microfono non disponibile.
+     * Col conto: beat e take restano fermi sul punto scelto per 3 s e
+     * partono insieme alla scadenza. Ritorna false se microfono assente.
      */
     fun startRecording(layer: Int, endFrame: Long = Long.MAX_VALUE): Boolean {
         if (recording || recordBusy || takeSaving) return false
@@ -566,35 +653,48 @@ class AudioEngine(context: Context) {
         val minBuf = AudioRecord.getMinBufferSize(Logic.SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (minBuf <= 0) { lastError = "Microfono non disponibile"; return false }
+        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            lastError = "Permesso microfono negato"; return false
+        }
         val recorder = try {
-            AudioRecord(
-                audioSource(),
-                Logic.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT, max(minBuf, 4096))
+            newPhoneMicRecorder(max(minBuf, 8192))
         } catch (e: SecurityException) {
             lastError = "Permesso microfono negato"; return false
+        } catch (e: Exception) {
+            lastError = "Microfono non disponibile: ${e.message}"; return false
         }
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             lastError = "Microfono occupato o permesso mancante"
             runCatching { recorder.release() }; return false
         }
+        lastError = ""
+        // Se il beat stava già suonando, fermalo prima di fissare il punto:
+        // durante il conto non deve avanzare né farsi sentire.
+        if (playing) pause()
         punchFrame = positionFrames.coerceAtLeast(0L)
         recordEndFrame = if (endFrame > punchFrame) endFrame else Long.MAX_VALUE
-        positionFrames = Logic.countInStartFrame(punchFrame, mix.countIn)
+        positionFrames = punchFrame
+        countInDeadlineNanos = Logic.countInDeadlineNanos(
+            System.nanoTime(), mix.countIn)
         recordingLayer = layer
         livePeaks = FloatArray(120); livePeakTick++
         recordBusy = true
         takeSaving = true // dall'inizio: import/back aspettano il salvataggio
         recording = true
+        warmUp()
         val session = recordSession.incrementAndGet()
-        Thread({ recordLoop(recorder, layer, session) }, "studio-rec").apply {
+        Thread({
+            recordLoop(recorder, layer, session, countInDeadlineNanos)
+        }, "studio-rec").apply {
             priority = Thread.MAX_PRIORITY; isDaemon = true; start()
         }
-        if (!playing) play()
+        play()
         return true
     }
 
-    private fun recordLoop(recorder: AudioRecord, layer: Int, session: Int) {
+    private fun recordLoop(recorder: AudioRecord, layer: Int, session: Int,
+                           countInDeadline: Long) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         var monitorTrack: AudioTrack? = null
         val block = 512
@@ -609,39 +709,60 @@ class AudioEngine(context: Context) {
         var capturedSize = 0
         var blocks = 0
         try {
+            // Microfono caldo durante il conto per partire senza attesa,
+            // ma campioni/monitor/waveform prima della scadenza scartati.
             recorder.startRecording()
+            check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                "Microfono non partito"
+            }
             while (recording && recordSession.get() == session) {
-                if (positionFrames >= recordEndFrame) break // fine pezzo: stop da solo
-                val posBefore = positionFrames
+                if (punchFrame + capturedSize >= recordEndFrame) break
                 val read = recorder.read(buf, 0, block)
+                val readEndNanos = System.nanoTime()
                 if (read <= 0) {
-                    if (read < 0) { lastError = "Errore microfono $read"; break }
+                    if (read < 0) {
+                        lastError = when (read) {
+                            AudioRecord.ERROR_INVALID_OPERATION ->
+                                "Microfono non attivo: controlla permesso e riprova"
+                            AudioRecord.ERROR_BAD_VALUE ->
+                                "Microfono non compatibile con questa registrazione"
+                            AudioRecord.ERROR_DEAD_OBJECT ->
+                                "Microfono interrotto dal telefono: riprova"
+                            else -> "Errore microfono $read"
+                        }
+                        break
+                    }
                     continue
                 }
+                val skip = Logic.countInSkipSamples(
+                    read, readEndNanos, countInDeadline)
+                val available = read - skip
+                if (available <= 0) {
+                    inputLevel = 0f
+                    continue
+                }
+                val remaining = if (recordEndFrame == Long.MAX_VALUE) available
+                    else (recordEndFrame - punchFrame - capturedSize)
+                        .coerceIn(0L, available.toLong()).toInt()
+                if (remaining <= 0) break
                 var peak = 0
-                for (i in 0 until read) {
+                for (i in skip until skip + remaining) {
                     val a = abs(buf[i].toInt()); if (a > peak) peak = a
                 }
                 inputLevel = peak / 32768f
-                if (posBefore >= punchFrame) {
-                    val total = if (recordEndFrame != Long.MAX_VALUE)
-                        recordEndFrame else max(totalFrames, posBefore + block)
-                    val idx = Logic.livePeakIndex(posBefore, total)
-                    val v = peak / 32768f
-                    if (v > livePeaks[idx]) livePeaks[idx] = v
-                    livePeakTick++
+                val capturePos = punchFrame + capturedSize
+                val total = if (recordEndFrame != Long.MAX_VALUE)
+                    recordEndFrame else max(totalFrames, capturePos + remaining)
+                val idx = Logic.livePeakIndex(capturePos, total)
+                val v = peak / 32768f
+                if (v > livePeaks[idx]) livePeaks[idx] = v
+                livePeakTick++
+                if (capturedSize + remaining > captured.size) {
+                    captured = captured.copyOf(
+                        max(captured.size * 2, capturedSize + remaining))
                 }
-                // Cattura solo dal punch-in, tagliando il blocco a cavallo.
-                val skip = (punchFrame - posBefore).coerceIn(0L, read.toLong()).toInt()
-                val takeCount = read - skip
-                if (takeCount > 0 && posBefore + read > punchFrame) {
-                    if (capturedSize + takeCount > captured.size) {
-                        captured = captured.copyOf(
-                            max(captured.size * 2, capturedSize + takeCount))
-                    }
-                    System.arraycopy(buf, skip, captured, capturedSize, takeCount)
-                    capturedSize += takeCount
-                }
+                System.arraycopy(buf, skip, captured, capturedSize, remaining)
+                capturedSize += remaining
                 // Monitor voce pulita solo cuffie cablate, ricontrollato
                 // ~ogni mezzo secondo: cuffie staccate = monitor spento
                 // subito (niente feedback), toggle rispettato in diretta.
@@ -661,14 +782,15 @@ class AudioEngine(context: Context) {
                 if (monitorTrack != null) {
                     val g = if (mix.monitorVol.isFinite())
                         mix.monitorVol.coerceIn(0f, 150f) / 100f else 0f
-                    for (i in 0 until read) {
-                        val v = (buf[i] * g).roundToInt()
+                    for (i in 0 until remaining) {
+                        val sample = (buf[skip + i] * g).roundToInt()
                             .coerceIn(-32768, 32767).toShort()
-                        monitorBuf[i * 2] = v; monitorBuf[i * 2 + 1] = v
+                        monitorBuf[i * 2] = sample
+                        monitorBuf[i * 2 + 1] = sample
                     }
                     // Non bloccante: il monitor non deve mai fermare il mic.
                     runCatching {
-                        monitorTrack?.write(monitorBuf, 0, read * 2,
+                        monitorTrack?.write(monitorBuf, 0, remaining * 2,
                             AudioTrack.WRITE_NON_BLOCKING)
                     }
                 }
@@ -683,11 +805,9 @@ class AudioEngine(context: Context) {
             if (recordSession.get() == session) {
                 recording = false
                 recordingLayer = -1
-                // Fermato durante il conto: torna al punch, niente
-                // posizione negativa che suona silenzio al prossimo play.
-                if (capturedSize == 0 && positionFrames < punchFrame) {
-                    positionFrames = punchFrame
-                }
+                // Fermato durante il conto: resta esattamente al punch.
+                if (capturedSize == 0) positionFrames = punchFrame
+                countInDeadlineNanos = 0L
                 pause()
             }
             takeSaving = onRecordingStopped != null
@@ -702,7 +822,11 @@ class AudioEngine(context: Context) {
 
     /** Non bloccante: merge/salvataggio avvengono nella callback su IO. */
     fun stopRecording() {
+        val countingIn = recording &&
+            System.nanoTime() < countInDeadlineNanos
         recording = false
+        // Stop nel conto: annulla subito anche la partenza programmata.
+        if (countingIn) pause()
     }
 
     /**
