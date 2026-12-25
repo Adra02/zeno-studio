@@ -28,13 +28,13 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk studio.apk
           AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)
           "$AAPT" dump badging studio.apk | tee badging.txt
-          grep -q "versionName='0.14.0-prova'" badging.txt
-          grep -q "versionCode='14'" badging.txt
+          grep -q "versionName='0.15.0-prova'" badging.txt
+          grep -q "versionCode='15'" badging.txt
           grep -q "application-label:'Zeno Baby Studio'" badging.txt
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           "$APKSIGNER" verify --verbose --print-certs studio.apk | tee certs.txt
           tr -d ': \n' < certs.txt | tr 'A-Z' 'a-z' | grep -q a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f
       - uses: actions/upload-artifact@v4
         with:
-          name: studio-0.14.0-prova
+          name: studio-0.15.0-prova
           path: studio.apk
