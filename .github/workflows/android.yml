@@ -28,8 +28,8 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk studio.apk
           AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)
           "$AAPT" dump badging studio.apk | tee badging.txt
-          grep -q "versionName='0.21.0-prova'" badging.txt
-          grep -q "versionCode='21'" badging.txt
+          grep -q "versionName='0.22.0-prova'" badging.txt
+          grep -q "versionCode='22'" badging.txt
           grep -q "application-label:'Zeno Baby Studio'" badging.txt
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           "$APKSIGNER" verify --verbose --print-certs studio.apk | tee certs.txt
@@ -43,9 +43,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          name: Baby Studio 0.21.0-prova
+          name: Baby Studio 0.22.0-prova
           prerelease: true
-          body: "Baby Studio 0.21.0-prova - blocco/sblocco ogni voce, zoom sicuro. APK studio.apk e ZIP sorgente allegati. Firma stabile."
+          body: "Baby Studio 0.22.0-prova - audit completo testo, beat e registrazione. APK studio.apk e ZIP sorgente allegati. Firma stabile."
           files: |
             studio.apk
             zeno-studio-separata-sorgente.zip
