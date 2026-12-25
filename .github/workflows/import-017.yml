@@ -1,0 +1,43 @@
+name: Import Baby Studio 0.17
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-017.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Import ZIP preserving stable signing
+        run: |
+          set -eux
+          cp ci/debug.keystore /tmp/stable.keystore
+          cp .github/workflows/android.yml /tmp/android.yml
+          mkdir -p /tmp/import
+          unzip -q zeno-studio-separata-sorgente.zip -d /tmp/import
+          GRADLE=$(find /tmp/import -path '*/app/build.gradle*' | head -1)
+          test -n "$GRADLE"
+          ROOT=$(dirname "$(dirname "$GRADLE")")
+          rsync -a --delete --exclude .git --exclude __MACOSX --exclude zeno-studio-separata-sorgente.zip --exclude .github/workflows/import-017.yml "$ROOT"/ ./
+          mkdir -p ci .github/workflows
+          cp /tmp/stable.keystore ci/debug.keystore
+          cp /tmp/android.yml .github/workflows/android.yml
+          find .github/workflows -type f ! -name android.yml ! -name import-017.yml -delete
+          perl -pi -e 's/versionCode(\s*=?\s*)[0-9]+/versionCode${1}17/; s/versionName(\s*=?\s*)"[^"]+"/versionName$1"0.17.0-prova"/' app/build.gradle*
+          grep -n "versionCode" app/build.gradle*
+          sed -i 's/0\.15\.0-prova/0.17.0-prova/g; s/0\.16\.0-prova/0.17.0-prova/g' .github/workflows/android.yml
+          perl -pi -e "s/versionCode='[0-9]+'/versionCode='17'/" .github/workflows/android.yml
+          grep -R "ci/debug.keystore" app/build.gradle*
+          grep -n "0.17.0-prova" app/build.gradle* .github/workflows/android.yml
+          rm -f zeno-studio-separata-sorgente.zip .github/workflows/import-017.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "Baby Studio 0.17.0-prova"
+          git push
