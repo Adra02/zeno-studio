@@ -474,15 +474,17 @@ class AudioEngine(context: Context) {
         if (recording) Logic.countInSecondsLeft(
             System.nanoTime(), countInDeadlineNanos) else 0
 
-    fun wiredHeadphones(): Boolean {
+    private fun wiredHeadphoneDevice(): AudioDeviceInfo? {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            ?: return false
-        return am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+            ?: return null
+        return am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
             it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
                 it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
                 it.type == AudioDeviceInfo.TYPE_USB_HEADSET
         }
     }
+
+    fun wiredHeadphones(): Boolean = wiredHeadphoneDevice() != null
 
     fun latencyInfo(): LatencyInfo {
         val recMin = AudioRecord.getMinBufferSize(Logic.SAMPLE_RATE,
@@ -506,12 +508,16 @@ class AudioEngine(context: Context) {
                 .setSampleRate(Logic.SAMPLE_RATE)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-            .setBufferSizeInBytes(max(minBuf, 4096))
+            .setBufferSizeInBytes(max(minBuf, 2048))
             .setTransferMode(AudioTrack.MODE_STREAM)
         if (Build.VERSION.SDK_INT >= 26) {
             builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
         }
-        return builder.build()
+        val track = builder.build()
+        // Beat e monitor nelle cuffie cablate quando ci sono: la voce
+        // monitorata non deve mai finire sull'altoparlante (feedback).
+        wiredHeadphoneDevice()?.let { track.preferredDevice = it }
+        return track
     }
 
     @Volatile private var preparedTrack: AudioTrack? = null
@@ -709,6 +715,13 @@ class AudioEngine(context: Context) {
         var capturedSize = 0
         var blocks = 0
         try {
+            // Monitor già pronto durante il conto: allo zero senti subito
+            // voce+beat, senza attesa creazione AudioTrack. Solo cuffie
+            // cablate e instradato esplicitamente su di esse.
+            if (mix.monitorOn && wiredHeadphones()) {
+                monitorTrack = runCatching { newLowLatencyTrack() }.getOrNull()
+                monitorActive = monitorTrack != null
+            }
             // Microfono caldo durante il conto per partire senza attesa,
             // ma campioni/monitor/waveform prima della scadenza scartati.
             recorder.startRecording()
@@ -766,12 +779,10 @@ class AudioEngine(context: Context) {
                 // Monitor voce pulita solo cuffie cablate, ricontrollato
                 // ~ogni mezzo secondo: cuffie staccate = monitor spento
                 // subito (niente feedback), toggle rispettato in diretta.
-                if (blocks++ % 48 == 0) {
+                if (blocks++ % 24 == 0) {
                     val want = mix.monitorOn && wiredHeadphones()
                     if (want && monitorTrack == null) {
-                        monitorTrack = runCatching {
-                            newLowLatencyTrack().apply { play() }
-                        }.getOrNull()
+                        monitorTrack = runCatching { newLowLatencyTrack() }.getOrNull()
                         monitorActive = monitorTrack != null
                     } else if (!want && monitorTrack != null) {
                         runCatching { monitorTrack?.stop() }
@@ -779,7 +790,10 @@ class AudioEngine(context: Context) {
                         monitorTrack = null; monitorActive = false
                     }
                 }
-                if (monitorTrack != null) {
+                if (monitorTrack != null && mix.monitorOn) {
+                    if (monitorTrack?.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        runCatching { monitorTrack?.play() }
+                    }
                     val g = if (mix.monitorVol.isFinite())
                         mix.monitorVol.coerceIn(0f, 150f) / 100f else 0f
                     for (i in 0 until remaining) {

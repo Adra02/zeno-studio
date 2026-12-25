@@ -247,7 +247,7 @@ data class MixSettings(
     val layerVol: FloatArray = FloatArray(Logic.LAYERS) { 100f },
     val layerMute: BooleanArray = BooleanArray(Logic.LAYERS),
     var monitorOn: Boolean = true,
-    var monitorVol: Float = 80f,
+    var monitorVol: Float = 100f,
     var countIn: Boolean = true,
     var selectedLayer: Int = 0,
     var voiceCount: Int = Logic.DEFAULT_VOICES,

@@ -112,7 +112,7 @@ fun EditorScreen(
     // Specchi UI delle impostazioni mix (engine.mix è la fonte audio)
     var beatVol by remember { mutableFloatStateOf(100f) }
     var layerVol by remember { mutableFloatStateOf(100f) }
-    var monitorVol by remember { mutableFloatStateOf(80f) }
+    var monitorVol by remember { mutableFloatStateOf(100f) }
     var monitorOn by remember { mutableStateOf(true) }
     var countIn by remember { mutableStateOf(true) }
     var saveJob by remember { mutableStateOf<Job?>(null) }
@@ -758,7 +758,7 @@ fun EditorScreen(
                                 monitorOn = !monitorOn
                                 engine.mix.monitorOn = monitorOn; autosave()
                             }.padding(10.dp))
-                    Text(if (monitorOn) "Monitor" else "Muto", color = Grey, fontSize = 10.sp)
+                    Text(if (monitorOn) "Voce ON" else "Voce OFF", color = Grey, fontSize = 10.sp)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("3·2·1", color = Color.White, fontSize = 13.sp,
