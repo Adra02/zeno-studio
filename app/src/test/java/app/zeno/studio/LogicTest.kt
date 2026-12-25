@@ -265,4 +265,59 @@ class LogicTest {
         assertEquals(false, Logic.looksLikeText("   \n "))
     }
 
+
+    @Test fun waveformPezzoSoloAlSuoPunto() {
+        // Beat 10 s, pezzo registrato solo tra 2 s e 4 s.
+        val total = Logic.SAMPLE_RATE * 10L
+        val layer = ShortArray(Logic.SAMPLE_RATE * 4)
+        for (i in Logic.SAMPLE_RATE * 2 until Logic.SAMPLE_RATE * 4)
+            layer[i] = 16000
+        val peaks = Logic.peaksOverTotal(layer, 120, total)
+        assertEquals(120, peaks.size)
+        assertTrue(peaks[0] == 0f && peaks[12] == 0f) // prima: vuoto
+        assertTrue(peaks[36] > 0.4f) // 3 s: dentro il pezzo
+        assertTrue(peaks[60] == 0f && peaks[119] == 0f) // dopo: vuoto
+    }
+
+    @Test fun pezziTrovatiEdEliminatoSoloQuello() {
+        val sr = Logic.SAMPLE_RATE
+        val layer = ShortArray(sr * 8)
+        for (i in sr until sr * 2) layer[i] = 9000 // pezzo 1: 1-2 s
+        for (i in sr * 4 until sr * 5) layer[i] = 7000 // pezzo 2: 4-5 s
+        val segments = Logic.findSegments(layer)
+        assertEquals(2, segments.size)
+        val tapped = Logic.segmentAt(segments, sr * 4L + 100)
+        assertTrue(tapped != null)
+        assertEquals(null, Logic.segmentAt(segments, sr * 3L))
+        val cleaned = Logic.deleteSegment(layer, tapped!!)
+        // Pezzo 2 via, pezzo 1 identico al suo posto.
+        assertTrue(cleaned.copyOfRange(sr, sr * 2).all { it.toInt() == 9000 })
+        assertTrue(cleaned.size <= sr * 2)
+        assertEquals(1, Logic.findSegments(cleaned).size)
+        // Eliminare l'unico pezzo = layer vuoto.
+        val only = Logic.deleteSegment(cleaned, Logic.findSegments(cleaned)[0])
+        assertEquals(0, only.size)
+    }
+
+
+    @Test fun zoomFinestraSegmentoAlPuntoEsatto() {
+        val sr = Logic.SAMPLE_RATE
+        val layer = ShortArray(sr * 10)
+        for (i in sr * 4 until sr * 5) layer[i] = 16000 // pezzo 4-5 s
+        // Finestra zoom 3-6 s: pezzo nel terzo centrale, fuori vuoto.
+        val peaks = Logic.peaksWindow(layer, 90, sr * 10L,
+            sr * 3L, sr * 6L, stereo = false)
+        assertEquals(90, peaks.size)
+        assertTrue(peaks[5] == 0f && peaks[85] == 0f)
+        assertTrue(peaks[45] > 0.4f)
+    }
+
+
+    @Test fun lucchettoVoceSalvatoNelMix() {
+        val mix = MixSettings()
+        mix.layerLock[0] = true
+        val copy = MixSettings().apply { copyFrom(mix) }
+        assertTrue(copy.layerLock[0])
+        assertTrue(!copy.layerLock[1])
+    }
 }

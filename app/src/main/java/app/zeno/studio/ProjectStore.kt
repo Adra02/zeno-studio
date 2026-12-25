@@ -20,6 +20,7 @@ data class StudioProject(
     var lyrics: String = "",
     var beatName: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
+    var hasLyrics: Boolean = false,
 )
 
 class ProjectStore(context: Context) {
@@ -68,6 +69,8 @@ class ProjectStore(context: Context) {
             title = meta.getProperty("title", "Traccia"),
             beatName = meta.getProperty("beatName", ""),
             updatedAt = meta.getProperty("updatedAt", "0").toLongOrNull() ?: 0L,
+            hasLyrics = File(File(base, id), "lyrics.txt")
+                .let { it.isFile && it.length() > 0 },
         )
     }
 
@@ -105,6 +108,7 @@ class ProjectStore(context: Context) {
         for (i in 0 until Logic.LAYERS) {
             meta.setProperty("layerVol$i", mix.layerVol[i].toString())
             meta.setProperty("layerMute$i", mix.layerMute[i].toString())
+            meta.setProperty("layerLock$i", mix.layerLock[i].toString())
         }
         meta.setProperty("monitorOn", mix.monitorOn.toString())
         meta.setProperty("monitorVol", mix.monitorVol.toString())
@@ -134,6 +138,8 @@ class ProjectStore(context: Context) {
             into.layerVol[i] = f("layerVol$i", into.layerVol[i])
             into.layerMute[i] = meta.getProperty("layerMute$i")
                 ?.toBooleanStrictOrNull() ?: into.layerMute[i]
+            into.layerLock[i] = meta.getProperty("layerLock$i")
+                ?.toBooleanStrictOrNull() ?: into.layerLock[i]
         }
         into.monitorOn = meta.getProperty("monitorOn")?.toBooleanStrictOrNull()
             ?: into.monitorOn
@@ -314,6 +320,37 @@ class ProjectStore(context: Context) {
             }
             if (subject.isNullOrBlank()) {
                 p.title = Logic.deriveTitle(p.lyrics) ?: p.title
+            }
+            // Stesso progetto scelto di nuovo da ZENO: aggiorna quello
+            // esistente (testo compreso, voci registrate intatte),
+            // niente doppione col solo beat da aprire per sbaglio.
+            val existing = list().firstOrNull { other ->
+                other.id != p.id && other.beatName.isNotBlank() &&
+                    other.beatName == p.beatName &&
+                    (other.title == p.title ||
+                        load(other.id)?.lyrics.isNullOrBlank())
+            }
+            if (existing != null) {
+                val full = load(existing.id) ?: existing
+                full.lyrics = Logic.mergeLyrics(full.lyrics, p.lyrics)
+                if (p.title.isNotBlank()) full.title = p.title
+                full.beatName = p.beatName
+                val newBeat = beatFile(p.id)
+                if (newBeat.isFile && newBeat.length() > 0) {
+                    newBeat.copyTo(beatFile(full.id), overwrite = true)
+                    beatCacheFile(full.id).delete()
+                }
+                val mix = MixSettings(); loadMix(full.id, mix)
+                save(full, mix)
+                delete(p.id)
+                if (full.lyrics.isNotBlank()) {
+                    val check = load(full.id)
+                    require(check != null &&
+                        check.lyrics.length >= full.lyrics.length) {
+                        "Testo importato ma non salvato"
+                    }
+                }
+                return full
             }
             save(p, MixSettings())
             if (p.lyrics.isNotBlank()) {

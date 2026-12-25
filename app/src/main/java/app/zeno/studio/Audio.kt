@@ -20,7 +20,6 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.locks.LockSupport
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
@@ -520,14 +519,24 @@ class AudioEngine(context: Context) {
         return track
     }
 
-    @Volatile private var preparedTrack: AudioTrack? = null
-
-    /** AudioTrack già pronta: al tocco Play/Record niente attesa creazione. */
-    fun warmUp() {
-        if (preparedTrack == null) {
-            preparedTrack = runCatching { newLowLatencyTrack() }.getOrNull()
+    /** Picchi layer sulla durata totale: il pezzo copre solo il suo punto. */
+    fun layerPeaksFor(layer: Int): List<Float>? =
+        layers.getOrNull(layer)?.let {
+            Logic.peaksOverTotal(it, 120, totalFrames)
         }
+
+    fun refreshAllLayerPeaks() {
+        for (i in layers.indices) layerPeaks[i] = layerPeaksFor(i)
     }
+
+    /**
+     * Niente AudioTrack "calda" riusata: su alcuni telefoni una track
+     * creata e mai partita, messa in pausa prima del primo play, poi
+     * non suona al primo registra (partiva solo dopo un play/pausa a
+     * mano). Ogni sessione crea la sua track e la fa partire subito:
+     * durante il conto scrive silenzio, allo zero scrive il beat.
+     */
+    fun warmUp() { /* beat già decodificato in cache: basta quello */ }
 
     fun play() {
         if (playing) return
@@ -540,21 +549,6 @@ class AudioEngine(context: Context) {
         val deadline = if (recording) countInDeadlineNanos else 0L
         Thread({ playbackLoop(session, deadline) }, "studio-play").apply {
             priority = Thread.MAX_PRIORITY; isDaemon = true; start()
-        }
-    }
-
-    /** Attesa precisa ma interrompibile fino alla scadenza del conto. */
-    private fun awaitCountIn(session: Int, deadlineNanos: Long): Boolean {
-        while (true) {
-            if (playSession.get() != session) return false
-            val left = deadlineNanos - System.nanoTime()
-            if (left <= 0L) return recording || deadlineNanos == 0L
-            if (!recording) return false
-            if (left > 2_000_000L) {
-                LockSupport.parkNanos(min(left - 1_000_000L, 5_000_000L))
-            } else {
-                Thread.yield()
-            }
         }
     }
 
@@ -574,7 +568,7 @@ class AudioEngine(context: Context) {
 
     private fun playbackLoop(session: Int, countInDeadline: Long = 0L) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-        val track = try { preparedTrack ?: newLowLatencyTrack().also { preparedTrack = it } } catch (e: Exception) {
+        val track = try { newLowLatencyTrack() } catch (e: Exception) {
             lastError = "Audio non disponibile: ${e.message}"
             if (playSession.get() == session) playing = false
             return
@@ -584,11 +578,21 @@ class AudioEngine(context: Context) {
         var endedNaturally = false
         currentTrack = track
         try {
-            // Niente beat durante 3·2·1: track ferma e buffer vuoto fino
-            // alla stessa scadenza da cui parte la cattura del take.
-            runCatching { track.pause() }; runCatching { track.flush() }
-            if (!awaitCountIn(session, countInDeadline)) return
+            // Track partita SUBITO, anche al primo registra appena
+            // entrato nel progetto: durante 3·2·1 scrive silenzio
+            // (beat fermo sul punto scelto), alla stessa scadenza da
+            // cui parte la cattura scrive il beat. Niente pausa prima
+            // del primo play: è quello che lo bloccava.
             track.play()
+            if (countInDeadline > System.nanoTime()) {
+                val silence = ShortArray(block * 2)
+                while (playSession.get() == session && recording &&
+                    System.nanoTime() < countInDeadline) {
+                    val w = track.write(silence, 0, silence.size)
+                    if (w < 0) { lastError = "Errore audio $w"; return }
+                }
+                if (playSession.get() != session || !recording) return
+            }
             while (playSession.get() == session) {
                 val pos = positionFrames
                 if (pos >= totalFrames && !recording) { endedNaturally = true; break }
@@ -612,9 +616,9 @@ class AudioEngine(context: Context) {
             lastError = "Riproduzione fermata: ${e.message}"
         } finally {
             if (currentTrack === track) currentTrack = null
-            // Track calda riutilizzabile: pausa+flush, niente ricreazione
-            // al prossimo play (partenza immediata).
-            runCatching { track.pause() }; runCatching { track.flush() }
+            // Track di sessione rilasciata: la prossima riparte pulita
+            // e suona subito, anche senza un play/pausa prima.
+            runCatching { track.stop() }; runCatching { track.release() }
             if (playSession.get() == session) {
                 playing = false
                 if (endedNaturally) onPlaybackEnded?.invoke()
@@ -644,8 +648,8 @@ class AudioEngine(context: Context) {
         val builtInMic = audioManager
             ?.getDevices(AudioManager.GET_DEVICES_INPUTS)
             ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
-        // dispositivo preferito impostato sul recorder
-        return builder.build().also { if (builtInMic != null && Build.VERSION.SDK_INT >= 23) it.preferredDevice = builtInMic }
+        if (builtInMic != null) builder.setPreferredDevice(builtInMic)
+        return builder.build()
     }
 
     /**

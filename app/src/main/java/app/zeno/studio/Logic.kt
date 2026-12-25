@@ -183,13 +183,124 @@ object Logic {
     }
 
     /**
+     * Picchi voce sulla durata TOTALE (beat): un pezzo registrato solo
+     * in un punto deve coprire solo quel punto della casella, non
+     * allargarsi su tutta la waveform. Fuori dal pezzo: zero.
+     */
+    fun peaksOverTotal(samples: ShortArray, buckets: Int,
+                       totalFrames: Long): List<Float> {
+        if (buckets <= 0) return emptyList()
+        val total = max(totalFrames, samples.size.toLong())
+        if (total <= 0L) return List(buckets) { 0f }
+        val out = FloatArray(buckets)
+        for (b in 0 until buckets) {
+            val from = (b.toLong() * total / buckets).toInt()
+            val to = (((b + 1).toLong() * total / buckets).toInt())
+                .coerceAtMost(samples.size)
+            if (from >= to) continue
+            val step = max(1, (to - from) / 64)
+            var m = 0
+            var i = from
+            while (i < to) {
+                val v = abs(samples[i].toInt()); if (v > m) m = v
+                i += step
+            }
+            out[b] = m / 32768f
+        }
+        return out.toList()
+    }
+
+    /**
+     * Picchi solo nella finestra visibile della timeline zoomata:
+     * segmenti e waveform restano al punto esatto anche ingrandendo.
+     */
+    fun peaksWindow(samples: ShortArray, buckets: Int, totalFrames: Long,
+                    startFrame: Long, endFrame: Long,
+                    stereo: Boolean): List<Float> {
+        if (buckets <= 0) return emptyList()
+        val total = max(totalFrames, if (stereo) samples.size / 2L
+            else samples.size.toLong())
+        val from = startFrame.coerceIn(0L, total)
+        val to = endFrame.coerceIn(from, total)
+        if (to <= from) return List(buckets) { 0f }
+        val framesAvail = if (stereo) samples.size / 2 else samples.size
+        val out = FloatArray(buckets)
+        for (b in 0 until buckets) {
+            val bFrom = (from + (to - from) * b / buckets).toInt()
+            val bTo = (from + (to - from) * (b + 1) / buckets).toInt()
+                .coerceAtMost(framesAvail)
+            if (bFrom >= bTo) continue
+            val step = max(1, (bTo - bFrom) / 64)
+            var m = 0; var i = bFrom
+            while (i < bTo) {
+                val v = if (stereo) max(abs(samples[i * 2].toInt()),
+                    abs(samples[i * 2 + 1].toInt()))
+                    else abs(samples[i].toInt())
+                if (v > m) m = v
+                i += step
+            }
+            out[b] = m / 32768f
+        }
+        return out.toList()
+    }
+
+    /** Un pezzo registrato: dal punto in cui Alessandro ha iniziato
+     *  a quello in cui si è fermato (frame sul beat). */
+    data class Segment(val start: Long, val end: Long)
+
+    /**
+     * Pezzi registrati in un layer: tratti con voce vera separati da
+     * silenzio. Funziona anche sui take vecchi senza metadati: tocchi
+     * il pezzo sbagliato ed elimini solo quello, il resto resta.
+     */
+    fun findSegments(samples: ShortArray, threshold: Int = 80,
+                     gapFrames: Int = SAMPLE_RATE / 2,
+                     minFrames: Int = SAMPLE_RATE / 10): List<Segment> {
+        if (samples.isEmpty()) return emptyList()
+        val out = mutableListOf<Segment>()
+        var start = -1; var lastLoud = -1
+        for (i in samples.indices) {
+            if (abs(samples[i].toInt()) > threshold) {
+                if (start < 0) start = i
+                lastLoud = i
+            } else if (start >= 0 && i - lastLoud > gapFrames) {
+                if (lastLoud + 1 - start >= minFrames)
+                    out += Segment(start.toLong(), (lastLoud + 1).toLong())
+                start = -1; lastLoud = -1
+            }
+        }
+        if (start >= 0 && lastLoud + 1 - start >= minFrames)
+            out += Segment(start.toLong(), (lastLoud + 1).toLong())
+        return out
+    }
+
+    fun segmentAt(segments: List<Segment>, frame: Long): Segment? =
+        segments.firstOrNull { frame >= it.start && frame < it.end }
+
+    /**
+     * Elimina SOLO quel pezzo: azzera i suoi campioni, tutto il resto
+     * (prima e dopo) resta identico e al suo posto sul beat.
+     * Coda di silenzio finale tagliata; tutto vuoto = array vuoto.
+     */
+    fun deleteSegment(samples: ShortArray, segment: Segment): ShortArray {
+        if (samples.isEmpty()) return samples
+        val out = samples.copyOf()
+        val from = segment.start.coerceIn(0L, out.size.toLong()).toInt()
+        val to = segment.end.coerceIn(0L, out.size.toLong()).toInt()
+        for (i in from until to) out[i] = 0
+        var end = out.size
+        while (end > 0 && out[end - 1].toInt() == 0) end--
+        return if (end == out.size) out else out.copyOf(end)
+    }
+
+    /**
      * Picchi voce per lo schermo: una voce registrata piano dal microfono
      * del telefono deve comunque vedersi. Solo display, audio intatto.
      */
     fun displayPeaks(peaks: List<Float>): List<Float> {
         val peak = peaks.maxOrNull() ?: return peaks
         if (!peak.isFinite() || peak <= 0f) return peaks
-        val gain = min(200f, 0.95f / peak)
+        val gain = min(30f, 0.95f / peak)
         if (gain <= 1f) return peaks
         return peaks.map { (it * gain).coerceIn(0f, 1f) }
     }
@@ -246,6 +357,9 @@ data class MixSettings(
     var beatVol: Float = 100f,
     val layerVol: FloatArray = FloatArray(Logic.LAYERS) { 100f },
     val layerMute: BooleanArray = BooleanArray(Logic.LAYERS),
+    // Lucchetto per voce: bloccata non si tocca/elimina/sposta,
+    // zoom timeline resta libero in sicurezza.
+    val layerLock: BooleanArray = BooleanArray(Logic.LAYERS),
     var monitorOn: Boolean = true,
     var monitorVol: Float = 100f,
     var countIn: Boolean = true,
@@ -257,6 +371,7 @@ data class MixSettings(
         countIn = o.countIn; selectedLayer = o.selectedLayer
         voiceCount = o.voiceCount
         o.layerVol.copyInto(layerVol); o.layerMute.copyInto(layerMute)
+        o.layerLock.copyInto(layerLock)
         sanitize()
     }
 

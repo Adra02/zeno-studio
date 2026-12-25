@@ -21,6 +21,9 @@ Nessun account, nessuna rete.
   elimina take, mute per layer. Niente doppie/sporche automatiche.
 - **Mix**: solo volume beat, volume layer, mute. Beat e voce mai
   processati.
+- **Lucchetto per voce** 🔒: bloccata non si tocca, non si elimina,
+  non si registra sopra e non si sposta; zoom timeline libero in
+  sicurezza. Stato salvato nel progetto, sblocca per modificare.
 - **Monitor cuffie cablate**: voce pulita a bassa latenza
   (AudioRecord `MIC` sul microfono integrato del telefono → AudioTrack low-latency, buffer
   minimi), solo con cuffie cablate/USB per evitare feedback e latenza

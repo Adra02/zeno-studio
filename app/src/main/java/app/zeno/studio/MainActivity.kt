@@ -136,7 +136,12 @@ fun sharedParts(intent: Intent): Triple<List<Uri>, String?, String?> {
             add(clip.getItemAt(i).uri)
         }
     }
+    // Vince la copia PIU' COMPLETA tra tutti i canali dove ZENO mette
+    // il testo: mai la prima trovata se e' tronca o e' solo il titolo.
     val extraText = listOf(
+        runCatching {
+            intent.getStringExtra("app.zeno.extra.TESTO")
+        }.getOrNull(),
         runCatching {
             intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         }.getOrNull(),
@@ -151,7 +156,7 @@ fun sharedParts(intent: Intent): Triple<List<Uri>, String?, String?> {
                 clip?.getItemAt(it)?.text?.toString()
             }
         }.getOrNull(),
-    ).firstOrNull { !it.isNullOrBlank() }
+    ).filter { !it.isNullOrBlank() }.maxByOrNull { it!!.length }
     return Triple(uris, extraText,
         runCatching { intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString() }
             .getOrNull())
@@ -352,7 +357,8 @@ fun HomeScreen(
                     Column(Modifier.weight(1f)) {
                         Text(p.title, color = Color.White, fontSize = 17.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(p.beatName.ifBlank { "Nessun beat" },
+                        Text(p.beatName.ifBlank { "Nessun beat" } +
+                            if (p.hasLyrics) " · testo ✓" else " · senza testo",
                             color = Grey, fontSize = 13.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -119,6 +121,14 @@ fun EditorScreen(
     var savingTake by remember { mutableStateOf(false) }
     var exportRunning by remember { mutableStateOf(false) }
     var pendingRecordAfterPermission by remember { mutableStateOf(false) }
+    // Pezzo toccato sulla timeline da eliminare (solo quello).
+    var pendingDeleteSegment by remember {
+        mutableStateOf<Triple<Int, Long, Long>?>(null)
+    }
+    // Zoom timeline: finestra visibile (inizio + ampiezza in frazioni
+    // della traccia). Pulsanti e pinch; segmenti al punto esatto.
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var windowStart by remember { mutableFloatStateOf(0f) }
     var alive by remember { mutableStateOf(true) }
 
     fun syncProject() {
@@ -200,7 +210,10 @@ fun EditorScreen(
                         .getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
                         else null
                     layersLocal[i] = data
-                    peaksLocal[i] = data?.let { Logic.peaks(it, 120, stereo = false) }
+                    peaksLocal[i] = data?.let {
+                        Logic.peaksOverTotal(it, 120, maxOf(
+                            beatLocal?.frames?.toLong() ?: 0L, it.size.toLong()))
+                    }
                 }
                 if (engine.activeProjectId == project.id) {
                     engine.mix.copyFrom(mixLocal)
@@ -304,8 +317,7 @@ fun EditorScreen(
                         }
                         if (engine.activeProjectId == project.id) {
                             engine.layers[layer] = merged
-                            engine.layerPeaks[layer] =
-                                Logic.peaks(merged, 120, stereo = false)
+                            engine.layerPeaks[layer] = engine.layerPeaksFor(layer)
                         }
                     }
                 } catch (e: Exception) {
@@ -365,6 +377,9 @@ fun EditorScreen(
                         }
                         if (engine.activeProjectId == project.id) {
                             engine.beat = decoded
+                            // Nuova durata totale: i pezzi voce restano
+                            // al loro punto, waveform ricalcolata.
+                            engine.refreshAllLayerPeaks()
                         }
                     } finally {
                         tmpBeat.delete()
@@ -482,6 +497,14 @@ fun EditorScreen(
             runCatching { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
             return
         }
+        if (engine.mix.layerLock.getOrElse(selectedLayer) { false }) {
+            message = "${Logic.voiceName(selectedLayer)} bloccata 🔒 Sbloccala per registrare"
+            return
+        }
+        if (beatName.isNotBlank() && engine.beat == null) {
+            message = "Beat ancora in caricamento, un attimo e registra"
+            return
+        }
         engine.mix.selectedLayer = selectedLayer
         lastPunchMs = engine.positionMs()
         val started = engine.startRecording(selectedLayer)
@@ -502,6 +525,10 @@ fun EditorScreen(
     }
     fun selectLayer(layer: Int) {
         if (layer !in 0 until voiceCount) return
+        if (engine.mix.layerLock.getOrElse(layer) { false }) {
+            message = "${Logic.voiceName(layer)} bloccata 🔒"
+            return
+        }
         selectedLayer = layer
         engine.mix.selectedLayer = layer
         layerVol = engine.mix.layerVol[layer]
@@ -512,7 +539,114 @@ fun EditorScreen(
         autosave()
     }
 
+    // Lucchetto su ogni voce: bloccata non si tocca, non si elimina,
+    // non si registra sopra. Zoom timeline resta libero e sicuro.
+    fun toggleLayerLock(layer: Int) {
+        if (!loaded || savingTake) return
+        if (engine.recording && engine.recordingLayer == layer) {
+            message = "Ferma la registrazione prima di bloccare"
+            return
+        }
+        val nowLocked = !engine.mix.layerLock.getOrElse(layer) { false }
+        engine.mix.layerLock[layer] = nowLocked
+        if (nowLocked && selectedLayer == layer) {
+            val free = (0 until voiceCount).firstOrNull {
+                !engine.mix.layerLock.getOrElse(it) { false }
+            }
+            if (free != null) {
+                selectedLayer = free
+                engine.mix.selectedLayer = free
+                layerVol = engine.mix.layerVol[free]
+            }
+        }
+        dataTick++; tick = System.currentTimeMillis()
+        message = if (nowLocked) "${Logic.voiceName(layer)} bloccata 🔒 Zoom sicuro"
+            else "${Logic.voiceName(layer)} sbloccata 🔓"
+        autosave()
+    }
+
+    // Tocchi un pezzo registrato: chiede di eliminare SOLO quello.
+    // Tocchi fuori dai pezzi: ti sposti lì come sempre.
+    fun tapVoiceLane(layer: Int, fraction: Float) {
+        if (engine.recording || savingTake || !loaded) return
+        if (engine.mix.layerLock.getOrElse(layer) { false }) {
+            message = "${Logic.voiceName(layer)} bloccata 🔒 Sbloccala per toccarla"
+            return
+        }
+        selectLayer(layer)
+        val dur = engine.durationMs()
+        val frame = (fraction * dur * Logic.SAMPLE_RATE / 1000).toLong()
+        val data = engine.layers[layer]
+        val segment = data?.let {
+            Logic.segmentAt(Logic.findSegments(it), frame)
+        }
+        if (segment != null) {
+            pendingDeleteSegment = Triple(layer, segment.start, segment.end)
+        } else {
+            engine.seekMs((fraction * dur).toLong())
+            tick = System.currentTimeMillis()
+        }
+    }
+    fun deletePendingSegment() {
+        val (layer, start, end) = pendingDeleteSegment ?: return
+        pendingDeleteSegment = null
+        if (engine.recording || savingTake) return
+        if (engine.mix.layerLock.getOrElse(layer) { false }) {
+            message = "${Logic.voiceName(layer)} bloccata 🔒 Pezzo protetto"
+            return
+        }
+        val previous = engine.layers[layer] ?: return
+        busy = "Elimino pezzo…"
+        appScope.launch(Dispatchers.IO) {
+            var failure: String? = null
+            val updated = try {
+                runCatching { store.stashUndo(project.id, layer, previous) }
+                val cleaned = Logic.deleteSegment(
+                    previous, Logic.Segment(start, end))
+                if (cleaned.isEmpty()) {
+                    store.layerFile(project.id, layer).delete()
+                    null
+                } else {
+                    Wav.writeMono(store.layerFile(project.id, layer), cleaned)
+                    cleaned
+                }
+            } catch (e: Exception) {
+                failure = e.message; previous
+            }
+            withContext(Dispatchers.Main) {
+                if (engine.activeProjectId == project.id) {
+                    engine.layers[layer] = updated
+                    engine.layerPeaks[layer] = engine.layerPeaksFor(layer)
+                    hasUndo = failure == null
+                    dataTick++; tick = System.currentTimeMillis()
+                }
+                busy = ""
+                message = if (failure != null) "Pezzo non eliminato: $failure"
+                    else "Pezzo eliminato ✓ Il resto è rimasto"
+            }
+        }
+    }
+
+    fun applyZoom(factor: Float, focusLocal: Float = 0.5f) {
+        val span = 1f / zoom
+        val focusGlobal = windowStart + focusLocal.coerceIn(0f, 1f) * span
+        zoom = (zoom * factor).coerceIn(1f, 10f)
+        val newSpan = 1f / zoom
+        windowStart = (focusGlobal - focusLocal.coerceIn(0f, 1f) * newSpan)
+            .coerceIn(0f, 1f - newSpan)
+    }
     val posMs = engine.positionMs(); val durMs = engine.durationMs()
+    val spanFrac = 1f / zoom
+    // In play/record la finestra segue la linea bianca da sola.
+    LaunchedEffect(posMs, engine.playing, engine.recording) {
+        if ((engine.playing || engine.recording) && durMs > 0) {
+            val prog = posMs.toFloat() / durMs
+            if (prog < windowStart || prog > windowStart + spanFrac) {
+                windowStart = (prog - spanFrac * 0.1f)
+                    .coerceIn(0f, 1f - spanFrac)
+            }
+        }
+    }
     val progress = if (durMs > 0) (posMs.toFloat() / durMs).coerceIn(0f, 1f) else 0f
     @Suppress("UNUSED_EXPRESSION") tick
     @Suppress("UNUSED_EXPRESSION") dataTick
@@ -565,6 +699,7 @@ fun EditorScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (i in 0 until voiceCount) {
                     Text(Logic.voiceName(i) +
+                        (if (engine.mix.layerLock.getOrElse(i) { false }) " 🔒" else "") +
                         if (engine.mix.layerMute.getOrElse(i) { false }) " · muto" else "",
                         color = if (selectedLayer == i) Color.Black else Color.White,
                         fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
@@ -591,11 +726,17 @@ fun EditorScreen(
             // mentre registri, salvata dopo lo stop.
             VoiceWaveStrip(
                 name = Logic.voiceName(selectedLayer),
-                peaks = if (engine.recording &&
-                    engine.recordingLayer == selectedLayer)
-                    Logic.displayPeaks(engine.livePeaks.toList())
-                    else Logic.displayPeaks(
-                        engine.layerPeaks[selectedLayer] ?: emptyList()),
+                peaks = Logic.displayPeaks(
+                    if (engine.recording &&
+                        engine.recordingLayer == selectedLayer) {
+                        val saved = engine.layerPeaks[selectedLayer]
+                            ?: emptyList()
+                        val live = engine.livePeaks.toList()
+                        List(120) { i ->
+                            maxOf(saved.getOrElse(i) { 0f },
+                                live.getOrElse(i) { 0f })
+                        }
+                    } else engine.layerPeaks[selectedLayer] ?: emptyList()),
                 recording = engine.recording &&
                     engine.recordingLayer == selectedLayer,
                 progress = progress,
@@ -609,7 +750,7 @@ fun EditorScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             } else {
                 Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp).verticalScroll(rememberScrollState())) {
-                    Text("Muovi la linea bianca su beat o voci: riparti e continua dal punto preciso.",
+                    Text("Trascina per muoverti. 🔒 blocca una voce: zoom sicuro senza toccarla o eliminarla.",
                         color = Grey, fontSize = 12.sp,
                         modifier = Modifier.padding(vertical = 4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -630,35 +771,77 @@ fun EditorScreen(
                             }
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(bottom = 4.dp)) {
+                        SmallBtn("− Zoom") { applyZoom(0.5f) }
+                        Text("${"%.1f".format(zoom)}x", color = Color.White,
+                            fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        SmallBtn("+ Zoom") { applyZoom(2f) }
+                        Text("o pizzica la timeline", color = Grey,
+                            fontSize = 11.sp)
+                    }
+                    val totalFramesTl = durMs * Logic.SAMPLE_RATE / 1000
+                    val winFrom = (windowStart * totalFramesTl).toLong()
+                    val winTo = ((windowStart + spanFrac) * totalFramesTl).toLong()
                     for (layer in 0 until voiceCount) {
+                        val layerData = engine.layers[layer]
                         LaneRow(
                             name = Logic.voiceName(layer),
-                            peaks = Logic.displayPeaks(
-                                engine.layerPeaks[layer] ?: emptyList()),
+                            peaks = Logic.displayPeaks(layerData?.let {
+                                Logic.peaksWindow(it, 160, totalFramesTl,
+                                    winFrom, winTo, stereo = false)
+                            } ?: emptyList()),
                             selected = selectedLayer == layer,
                             muted = engine.mix.layerMute[layer],
+                            locked = engine.mix.layerLock.getOrElse(layer) { false },
                             progress = progress,
+                            windowStart = windowStart, windowSpan = spanFrac,
+                            durationMs = durMs,
+                            segments = layerData?.let {
+                                Logic.findSegments(it)
+                            } ?: emptyList(),
                             onSelect = { if (!engine.recording) selectLayer(layer) },
-                            onSeek = { if (!engine.recording) { engine.seekMs((it * durMs).toLong()); tick = System.currentTimeMillis() } },
+                            onTap = { tapVoiceLane(layer,
+                                windowStart + it * spanFrac) },
+                            onSeek = { if (!engine.recording) {
+                                engine.seekMs(((windowStart + it * spanFrac) * durMs).toLong())
+                                tick = System.currentTimeMillis() } },
+                            onZoom = { factor, focus -> applyZoom(factor, focus) },
                             onMute = {
-                                engine.mix.layerMute[layer] = !engine.mix.layerMute[layer]
-                                dataTick++; autosave()
+                                if (engine.mix.layerLock.getOrElse(layer) { false }) {
+                                    message = "${Logic.voiceName(layer)} bloccata 🔒"
+                                } else {
+                                    engine.mix.layerMute[layer] = !engine.mix.layerMute[layer]
+                                    dataTick++; autosave()
+                                }
                             },
+                            onLock = { toggleLayerLock(layer) },
                         )
                     }
                     LaneRow(
                         name = "Beat" + if (beatName.isNotBlank()) " · $beatName" else "",
-                        peaks = engine.beat?.peaks ?: emptyList(),
+                        peaks = engine.beat?.let {
+                            Logic.peaksWindow(it.samples, 160, totalFramesTl,
+                                winFrom, winTo, stereo = true)
+                        } ?: emptyList(),
                         selected = false, muted = false, isBeat = true,
                         progress = progress,
+                        windowStart = windowStart, windowSpan = spanFrac,
+                        durationMs = durMs,
                         onSelect = {},
-                        onSeek = { if (!engine.recording) { engine.seekMs((it * durMs).toLong()); tick = System.currentTimeMillis() } },
+                        onSeek = { if (!engine.recording) {
+                            engine.seekMs(((windowStart + it * spanFrac) * durMs).toLong())
+                            tick = System.currentTimeMillis() } },
+                        onZoom = { factor, focus -> applyZoom(factor, focus) },
                         onMute = {},
                     )
                     Row(Modifier.padding(vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SmallBtn("Elimina take") {
-                            if (!engine.recording && !savingTake && busy.isBlank() &&
+                            if (engine.mix.layerLock.getOrElse(selectedLayer) { false }) {
+                                message = "${Logic.voiceName(selectedLayer)} bloccata 🔒"
+                            } else if (!engine.recording && !savingTake && busy.isBlank() &&
                                 engine.layers[selectedLayer] != null) {
                                 val layer = selectedLayer
                                 val previous = engine.layers[layer]
@@ -680,7 +863,9 @@ fun EditorScreen(
                             }
                         }
                         if (hasUndo) SmallBtn("Annulla take") {
-                            if (!engine.recording && !savingTake && busy.isBlank()) {
+                            if (engine.mix.layerLock.getOrElse(selectedLayer) { false }) {
+                                message = "${Logic.voiceName(selectedLayer)} bloccata 🔒"
+                            } else if (!engine.recording && !savingTake && busy.isBlank()) {
                                 val layer = selectedLayer
                                 busy = "Annullo…"
                                 appScope.launch(Dispatchers.IO) {
@@ -690,9 +875,8 @@ fun EditorScreen(
                                     withContext(Dispatchers.Main) {
                                         if (engine.activeProjectId == project.id) {
                                             engine.layers[layer] = restored
-                                            engine.layerPeaks[layer] = restored?.let {
-                                                Logic.peaks(it, 120, stereo = false)
-                                            }
+                                            engine.layerPeaks[layer] =
+                                                engine.layerPeaksFor(layer)
                                             hasUndo = false; dataTick++
                                         }
                                         busy = ""
@@ -711,7 +895,9 @@ fun EditorScreen(
                     beatVol = it; engine.mix.beatVol = it; autosave()
                 }
                 MixSlider("Volume ${Logic.voiceName(selectedLayer)}", layerVol) {
-                    layerVol = it; engine.mix.layerVol[selectedLayer] = it; autosave()
+                    if (!engine.mix.layerLock.getOrElse(selectedLayer) { false }) {
+                        layerVol = it; engine.mix.layerVol[selectedLayer] = it; autosave()
+                    }
                 }
                 MixSlider("Monitor cuffie", monitorVol) {
                     monitorVol = it; engine.mix.monitorVol = it; autosave()
@@ -818,6 +1004,33 @@ fun EditorScreen(
         }
     }
 
+    pendingDeleteSegment?.let { (layer, start, end) ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSegment = null },
+            containerColor = Panel,
+            title = { Text("Elimina questo pezzo?", color = Color.White) },
+            text = {
+                Text(
+                    "${Logic.voiceName(layer)} · " +
+                        "${fmtMs(start * 1000 / Logic.SAMPLE_RATE)} – " +
+                        "${fmtMs(end * 1000 / Logic.SAMPLE_RATE)}\n" +
+                        "Elimini solo questo pezzo, il resto resta.",
+                    color = Grey,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { deletePendingSegment() }) {
+                    Text("Elimina pezzo", color = Red,
+                        fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSegment = null }) {
+                    Text("Annulla", color = Grey)
+                }
+            },
+        )
+    }
     if (showExport) {
         AlertDialog(
             onDismissRequest = { showExport = false },
@@ -963,19 +1176,36 @@ private fun MixSlider(label: String, value: Float, onValue: (Float) -> Unit) {
 @Composable
 fun LaneRow(
     name: String, peaks: List<Float>, selected: Boolean, muted: Boolean,
+    locked: Boolean = false,
     isBeat: Boolean = false, progress: Float,
     onSelect: () -> Unit, onSeek: (Float) -> Unit, onMute: () -> Unit,
+    onTap: ((Float) -> Unit)? = null,
+    windowStart: Float = 0f, windowSpan: Float = 1f,
+    durationMs: Long = 0L,
+    segments: List<Logic.Segment> = emptyList(),
+    onZoom: ((Float, Float) -> Unit)? = null,
+    onLock: (() -> Unit)? = null,
 ) {
     val currentOnSeek by rememberUpdatedState(onSeek)
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnZoom by rememberUpdatedState(onZoom)
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)
         .clip(RoundedCornerShape(12.dp))
-        .background(if (selected) Color(0xFF14335F) else Panel)
+        .background(if (locked) Color(0xFF1B2410)
+            else if (selected) Color(0xFF14335F) else Panel)
         .clickable { onSelect() }.padding(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(name, color = Color.White, fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (!isBeat) {
+                Text(if (locked) "🔒 Bloccata" else "🔓 Blocca",
+                    color = if (locked) Lime else Grey, fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(Panel2)
+                        .clickable { onLock?.invoke() }
+                        .padding(horizontal = 10.dp, vertical = 5.dp))
                 Text(if (muted) "Muto" else "Mute",
                     color = if (muted) Red else Grey, fontSize = 12.sp,
                     modifier = Modifier.clickable { onMute() }
@@ -984,27 +1214,100 @@ fun LaneRow(
                 Text("beat", color = Grey, fontSize = 11.sp)
             }
         }
+        // Tempo sopra la casella: tacche e secondi del punto esatto,
+        // seguono lo zoom (finestra visibile).
+        if (durationMs > 0) {
+            Canvas(Modifier.fillMaxWidth().height(18.dp)) {
+                val winMs = durationMs * windowSpan
+                val stepSec = when {
+                    winMs <= 12_000 -> 1L
+                    winMs <= 40_000 -> 5L
+                    winMs <= 150_000 -> 10L
+                    else -> 30L
+                }
+                val startMs = (durationMs * windowStart).toLong()
+                val paint = android.graphics.Paint().apply {
+                    color = android.graphics.Color.rgb(154, 154, 160)
+                    textSize = 26f
+                    isAntiAlias = true
+                }
+                var sec = (startMs / 1000 / stepSec) * stepSec
+                while (sec * 1000 <= startMs + winMs) {
+                    val frac = (sec * 1000 - startMs).toFloat() / winMs
+                    if (frac in 0f..1f) {
+                        val x = frac * size.width
+                        drawLine(Grey.copy(alpha = 0.6f), Offset(x, 0f),
+                            Offset(x, 8f), 1.5f)
+                        drawContext.canvas.nativeCanvas.drawText(
+                            fmtMs(sec * 1000),
+                            (x + 3f).coerceAtMost(size.width - 52f),
+                            size.height - 2f, paint)
+                    }
+                    sec += stepSec
+                }
+            }
+        }
         Box(Modifier.fillMaxWidth().height(64.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    currentOnSeek((offset.x / size.width).coerceIn(0f, 1f))
+                    val f = (offset.x / size.width).coerceIn(0f, 1f)
+                    val tap = currentOnTap
+                    if (tap != null) tap(f) else currentOnSeek(f)
                 }
             }
             .pointerInput(Unit) {
-                detectDragGestures { change, _ ->
-                    change.consume()
-                    currentOnSeek((change.position.x / size.width).coerceIn(0f, 1f))
+                detectTransformGestures { centroid, pan, zoomChange, _ ->
+                    val zoomCb = currentOnZoom
+                    if (zoomCb != null &&
+                        (zoomChange > 1.02f || zoomChange < 0.98f)) {
+                        zoomCb(zoomChange,
+                            (centroid.x / size.width).coerceIn(0f, 1f))
+                    } else if (pan.x != 0f && !locked) {
+                        currentOnSeek(
+                            (centroid.x / size.width).coerceIn(0f, 1f))
+                    }
                 }
             }) {
             Canvas(Modifier.fillMaxSize()) {
                 val midY = size.height / 2
-                if (peaks.isEmpty()) {
+                // Segmenti registrati evidenziati al loro punto esatto.
+                if (durationMs > 0) {
+                    val totalF = durationMs * Logic.SAMPLE_RATE / 1000f
+                    val paint = android.graphics.Paint().apply {
+                        color = android.graphics.Color.rgb(183, 240, 74)
+                        textSize = 24f
+                        isAntiAlias = true
+                    }
+                    segments.forEach { seg ->
+                        val a = ((seg.start / totalF) - windowStart) /
+                            windowSpan
+                        val b = ((seg.end / totalF) - windowStart) /
+                            windowSpan
+                        if (b > 0f && a < 1f) {
+                            val x0 = a.coerceIn(0f, 1f) * size.width
+                            val x1 = b.coerceIn(0f, 1f) * size.width
+                            drawRect(Lime.copy(alpha = 0.14f),
+                                Offset(x0, 0f),
+                                androidx.compose.ui.geometry.Size(
+                                    max(2f, x1 - x0), size.height))
+                            drawLine(Lime, Offset(x0, 0f),
+                                Offset(x0, size.height), 2f)
+                            drawLine(Lime, Offset(x1, 0f),
+                                Offset(x1, size.height), 2f)
+                            drawContext.canvas.nativeCanvas.drawText(
+                                fmtMs(seg.start * 1000 / Logic.SAMPLE_RATE),
+                                (x0 + 3f).coerceAtMost(size.width - 52f),
+                                26f, paint)
+                        }
+                    }
+                }
+                if (peaks.isEmpty() || peaks.all { it <= 0f }) {
                     drawLine(Grey.copy(alpha = 0.4f), Offset(0f, midY),
                         Offset(size.width, midY), 2f)
                 } else {
                     val step = size.width / peaks.size
                     peaks.forEachIndexed { i, peak ->
-                        val h = max(2f, peak * size.height)
+                        val h = max(2f, peak.coerceIn(0f, 1f) * size.height)
                         drawLine(
                             if (isBeat) Grey else Blue,
                             Offset(i * step + step / 2, midY - h / 2),
@@ -1013,11 +1316,13 @@ fun LaneRow(
                         )
                     }
                 }
-                val x = progress * size.width
-                drawLine(Color.White, Offset(x, 0f), Offset(x, size.height), 2.5f)
+                val px = (progress - windowStart) / windowSpan
+                if (px in 0f..1f) {
+                    val x = px * size.width
+                    drawLine(Color.White, Offset(x, 0f),
+                        Offset(x, size.height), 2.5f)
+                }
             }
         }
     }
 }
-
-
