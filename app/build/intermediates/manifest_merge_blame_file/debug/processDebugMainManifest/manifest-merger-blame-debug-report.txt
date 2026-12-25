@@ -1,0 +1,212 @@
+1<?xml version="1.0" encoding="utf-8"?>
+2<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+3    package="app.zeno.studio"
+4    android:versionCode="8"
+5    android:versionName="0.8.0-prova" >
+6
+7    <uses-sdk
+8        android:minSdkVersion="26"
+9        android:targetSdkVersion="34" />
+10
+11    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+11-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:3:5-71
+11-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:3:22-68
+12    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+12-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:4:5-80
+12-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:4:22-77
+13
+14    <uses-feature
+14-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:5:5-88
+15        android:name="android.hardware.microphone"
+15-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:5:19-61
+16        android:required="true" />
+16-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:5:62-85
+17    <uses-feature
+17-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:6:5-96
+18        android:name="android.hardware.audio.low_latency"
+18-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:6:19-68
+19        android:required="false" />
+19-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:6:69-93
+20
+21    <queries>
+21-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:7:5-65
+22        <package android:name="app.sedici.rap" />
+22-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:7:14-55
+22-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:7:23-52
+23    </queries>
+24
+25    <permission
+25-->[androidx.core:core:1.15.0] /home/runner/.gradle/caches/8.9/transforms/cd46abea9d16e862d0dfae7b2db85bca/transformed/core-1.15.0/AndroidManifest.xml:22:5-24:47
+26        android:name="app.zeno.studio.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+26-->[androidx.core:core:1.15.0] /home/runner/.gradle/caches/8.9/transforms/cd46abea9d16e862d0dfae7b2db85bca/transformed/core-1.15.0/AndroidManifest.xml:23:9-81
+27        android:protectionLevel="signature" />
+27-->[androidx.core:core:1.15.0] /home/runner/.gradle/caches/8.9/transforms/cd46abea9d16e862d0dfae7b2db85bca/transformed/core-1.15.0/AndroidManifest.xml:24:9-44
+28
+29    <uses-permission android:name="app.zeno.studio.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+29-->[androidx.core:core:1.15.0] /home/runner/.gradle/caches/8.9/transforms/cd46abea9d16e862d0dfae7b2db85bca/transformed/core-1.15.0/AndroidManifest.xml:26:5-97
+29-->[androidx.core:core:1.15.0] /home/runner/.gradle/caches/8.9/transforms/cd46abea9d16e862d0dfae7b2db85bca/transformed/core-1.15.0/AndroidManifest.xml:26:22-94
+30
+31    <application
+31-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:8:5-46:19
+32        android:allowBackup="false"
+32-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:9:9-36
+33        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
+33-->[androidx.core:core:1.15.0] /home/runner/.gradle/caches/8.9/transforms/cd46abea9d16e862d0dfae7b2db85bca/transformed/core-1.15.0/AndroidManifest.xml:28:18-86
+34        android:debuggable="true"
+35        android:extractNativeLibs="false"
+36        android:icon="@mipmap/ic_launcher"
+36-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:10:9-43
+37        android:label="Zeno Baby Studio"
+37-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:11:9-41
+38        android:roundIcon="@mipmap/ic_launcher_round"
+38-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:12:9-54
+39        android:supportsRtl="true"
+39-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:13:9-35
+40        android:theme="@android:style/Theme.Material.NoActionBar"
+40-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:14:9-66
+41        android:usesCleartextTraffic="false" >
+41-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:15:9-45
+42        <activity
+42-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:16:9-45:20
+43            android:name="app.zeno.studio.MainActivity"
+43-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:17:13-41
+44            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+44-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:18:13-94
+45            android:exported="true"
+45-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:19:13-36
+46            android:launchMode="singleTask"
+46-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:20:13-44
+47            android:windowSoftInputMode="adjustResize" >
+47-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:21:13-55
+48            <intent-filter>
+48-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:22:13-25:29
+49                <action android:name="android.intent.action.MAIN" />
+49-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:23:17-69
+49-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:23:25-66
+50
+51                <category android:name="android.intent.category.LAUNCHER" />
+51-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:24:17-77
+51-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:24:27-74
+52            </intent-filter>
+53            <!-- Riceve progetto condiviso: zip testo+beat, testo o audio -->
+54            <intent-filter>
+54-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:27:13-33:29
+55                <action android:name="android.intent.action.SEND" />
+55-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:28:17-69
+55-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:28:25-66
+56
+57                <category android:name="android.intent.category.DEFAULT" />
+57-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:29:17-76
+57-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:29:27-73
+58
+59                <data android:mimeType="application/zip" />
+59-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:30:17-60
+59-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:30:23-57
+60                <data android:mimeType="text/plain" />
+60-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:30:17-60
+60-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:30:23-57
+61                <data android:mimeType="audio/*" />
+61-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:30:17-60
+61-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:30:23-57
+62            </intent-filter>
+63            <intent-filter>
+63-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:34:13-38:29
+64                <action android:name="android.intent.action.SEND_MULTIPLE" />
+64-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:35:17-78
+64-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:35:25-75
+65
+66                <category android:name="android.intent.category.DEFAULT" />
+66-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:29:17-76
+66-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:29:27-73
+67
+68                <data android:mimeType="*/*" />
+68-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:30:17-60
+68-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:30:23-57
+69            </intent-filter>
+70            <intent-filter>
+70-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:39:13-44:29
+71                <action android:name="android.intent.action.VIEW" />
+71-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:40:17-69
+71-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:40:25-66
+72
+73                <category android:name="android.intent.category.DEFAULT" />
+73-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:29:17-76
+73-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:29:27-73
+74
+75                <data android:scheme="content" />
+75-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:30:17-60
+75-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:42:23-47
+76                <data android:mimeType="application/zip" />
+76-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:30:17-60
+76-->/home/runner/work/zeno-studio/zeno-studio/app/src/main/AndroidManifest.xml:30:23-57
+77            </intent-filter>
+78        </activity>
+79
+80        <provider
+80-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:24:9-32:20
+81            android:name="androidx.startup.InitializationProvider"
+81-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:25:13-67
+82            android:authorities="app.zeno.studio.androidx-startup"
+82-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:26:13-68
+83            android:exported="false" >
+83-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:27:13-37
+84            <meta-data
+84-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:29:13-31:52
+85                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+85-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:30:17-75
+86                android:value="androidx.startup" />
+86-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:31:17-49
+87            <meta-data
+87-->[androidx.lifecycle:lifecycle-process:2.8.3] /home/runner/.gradle/caches/8.9/transforms/527ac84306fe6607d1ab2186d5efcc29/transformed/lifecycle-process-2.8.3/AndroidManifest.xml:29:13-31:52
+88                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
+88-->[androidx.lifecycle:lifecycle-process:2.8.3] /home/runner/.gradle/caches/8.9/transforms/527ac84306fe6607d1ab2186d5efcc29/transformed/lifecycle-process-2.8.3/AndroidManifest.xml:30:17-78
+89                android:value="androidx.startup" />
+89-->[androidx.lifecycle:lifecycle-process:2.8.3] /home/runner/.gradle/caches/8.9/transforms/527ac84306fe6607d1ab2186d5efcc29/transformed/lifecycle-process-2.8.3/AndroidManifest.xml:31:17-49
+90            <meta-data
+90-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:29:13-31:52
+91                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
+91-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:30:17-85
+92                android:value="androidx.startup" />
+92-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:31:17-49
+93        </provider>
+94
+95        <receiver
+95-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:34:9-52:20
+96            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+96-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:35:13-76
+97            android:directBootAware="false"
+97-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:36:13-44
+98            android:enabled="true"
+98-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:37:13-35
+99            android:exported="true"
+99-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:38:13-36
+100            android:permission="android.permission.DUMP" >
+100-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:39:13-57
+101            <intent-filter>
+101-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:40:13-42:29
+102                <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
+102-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:41:17-91
+102-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:41:25-88
+103            </intent-filter>
+104            <intent-filter>
+104-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:43:13-45:29
+105                <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
+105-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:44:17-85
+105-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:44:25-82
+106            </intent-filter>
+107            <intent-filter>
+107-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:46:13-48:29
+108                <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
+108-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:47:17-88
+108-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:47:25-85
+109            </intent-filter>
+110            <intent-filter>
+110-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:49:13-51:29
+111                <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
+111-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:50:17-95
+111-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:50:25-92
+112            </intent-filter>
+113        </receiver>
+114    </application>
+115
+116</manifest>

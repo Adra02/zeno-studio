@@ -28,7 +28,11 @@ object Mp3 {
         // Firme verificate sul jar jump3r 1.0.5 (javap):
         // LameEncoder(AudioFormat, bitRate, channelMode, quality, vbr),
         // encodeBuffer(byte[] pcm, offset, length, byte[] out).
-        val encoderClass = Class.forName("de.sciss.jump3r.lowlevel.LameEncoder")
+        val encoderClass = try {
+            Class.forName("de.sciss.jump3r.lowlevel.LameEncoder")
+        } catch (e: Exception) {
+            throw IllegalStateException("Encoder MP3 non disponibile")
+        }
         val channelMode = encoderClass.getField("CHANNEL_MODE_STEREO").getInt(null)
         val quality = encoderClass.getField("QUALITY_HIGH").getInt(null)
         val encoder = encoderClass
@@ -58,13 +62,23 @@ object Mp3 {
                         pcmBytes[i * 2] = (v and 0xFF).toByte()
                         pcmBytes[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
                     }
-                    val n = encodeBuffer.invoke(
-                        encoder, pcmBytes, 0, frames * 4, mp3buf) as Int
+                    val n = try {
+                        encodeBuffer.invoke(
+                            encoder, pcmBytes, 0, frames * 4, mp3buf) as Int
+                    } catch (e: java.lang.reflect.InvocationTargetException) {
+                        throw IllegalStateException(
+                            "Encoder MP3: ${e.targetException?.message ?: "errore"}")
+                    }
                     if (n > 0) out.write(mp3buf, 0, n)
                     done += frames
                     if (totalFrames > 0) onProgress((done.toFloat() / totalFrames).coerceIn(0f, 1f))
                 }
-                val n = encodeFinish.invoke(encoder, mp3buf) as Int
+                val n = try {
+                    encodeFinish.invoke(encoder, mp3buf) as Int
+                } catch (e: java.lang.reflect.InvocationTargetException) {
+                    throw IllegalStateException(
+                        "Encoder MP3: ${e.targetException?.message ?: "errore"}")
+                }
                 if (n > 0) out.write(mp3buf, 0, n)
             }
         } finally {

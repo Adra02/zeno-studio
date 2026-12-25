@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 500 500">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#17181c"/><stop offset=".55" stop-color="#07080a"/><stop offset="1" stop-color="#111318"/></linearGradient>
+<linearGradient id="silver" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".38" stop-color="#d7dae0"/><stop offset=".62" stop-color="#8f96a3"/><stop offset="1" stop-color="#f4f5f7"/></linearGradient>
+<linearGradient id="lime" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#b7ff2e"/><stop offset="1" stop-color="#42ff9e"/></linearGradient>
+<radialGradient id="badge" cx=".35" cy=".3" r="1"><stop offset="0" stop-color="#22242a"/><stop offset=".65" stop-color="#0b0c0f"/><stop offset="1" stop-color="#050607"/></radialGradient>
+</defs>
+<rect width="500" height="500" rx="112" fill="url(#bg)"/>
+<rect x="1" y="1" width="498" height="498" rx="111" fill="none" stroke="#ffffff" stroke-opacity=".10"/>
+<!-- Z originale ZENO, leggermente ridotta e spostata per la versione Baby Studio -->
+<g transform="translate(-14,-30) scale(.94)">
+<path d="M118 118 H392 L392 176 L205 338 H392 V392 H108 V334 L295 172 H118 Z" fill="url(#silver)"/>
+<path d="M118 118 H392 L392 176 L205 338 H392 V392 H108 V334 L295 172 H118 Z" fill="none" stroke="#fff" stroke-opacity=".35"/>
+</g>
+<!-- Onda lime originale, ora entra nel microfono -->
+<path d="M74 248 H150 L174 204 L204 294 L232 248 H306" fill="none" stroke="#050505" stroke-width="25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M74 248 H150 L174 204 L204 294 L232 248 H306" fill="none" stroke="url(#lime)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+<!-- Badge studio: microfono argento con anello lime -->
+<circle cx="372" cy="356" r="88" fill="url(#badge)" stroke="url(#lime)" stroke-width="7"/>
+<circle cx="372" cy="356" r="76" fill="none" stroke="#ffffff" stroke-opacity=".14" stroke-width="2"/>
+<!-- Capsula microfono -->
+<rect x="347" y="282" width="50" height="86" rx="25" fill="url(#silver)"/>
+<path d="M356 306 H388 M356 324 H388 M356 342 H388" stroke="#17181c" stroke-width="6" stroke-linecap="round" opacity=".72"/>
+<!-- Arco, stelo e base -->
+<path d="M326 330 V356 C326 386 346 402 372 402 C398 402 418 386 418 356 V330" fill="none" stroke="url(#silver)" stroke-width="11" stroke-linecap="round"/>
+<path d="M372 402 V428" stroke="url(#silver)" stroke-width="11" stroke-linecap="round"/>
+<path d="M338 432 H406" stroke="url(#lime)" stroke-width="11" stroke-linecap="round"/>
+<circle cx="306" cy="248" r="10" fill="#b7ff2e"/>
+</svg>

@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 
@@ -97,19 +100,23 @@ class MainActivity : ComponentActivity() {
 /** Estrae uri/testo/titolo da un intent di condivisione. */
 fun sharedParts(intent: Intent): Triple<List<Uri>, String?, String?> {
     val uris = mutableListOf<Uri>()
-    when (intent.action) {
-        Intent.ACTION_SEND -> {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris += it }
+    runCatching {
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris += it }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                    ?.let { uris += it.filterNotNull() }
+            }
+            Intent.ACTION_VIEW -> intent.data?.let { uris += it }
         }
-        Intent.ACTION_SEND_MULTIPLE -> {
-            @Suppress("DEPRECATION")
-            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris += it }
-        }
-        Intent.ACTION_VIEW -> intent.data?.let { uris += it }
     }
-    return Triple(uris, intent.getStringExtra(Intent.EXTRA_TEXT),
-        intent.getStringExtra(Intent.EXTRA_SUBJECT))
+    return Triple(uris,
+        runCatching { intent.getStringExtra(Intent.EXTRA_TEXT) }.getOrNull(),
+        runCatching { intent.getStringExtra(Intent.EXTRA_SUBJECT) }.getOrNull())
 }
 
 @Composable
@@ -122,6 +129,8 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
     var projects by remember { mutableStateOf<List<StudioProject>>(emptyList()) }
     var openProject by remember { mutableStateOf<StudioProject?>(null) }
     var message by remember { mutableStateOf("") }
+    var creating by remember { mutableStateOf(false) }
+    val importMutex = remember { Mutex() }
 
     fun refresh() {
         appScope.launch(Dispatchers.IO) {
@@ -135,23 +144,36 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
     val pendingImport = importRequest.value
     LaunchedEffect(pendingImport?.first) {
         val intent = pendingImport?.second ?: return@LaunchedEffect
-        val (uris, text, subject) = sharedParts(intent)
-        if (uris.isEmpty() && text.isNullOrBlank()) return@LaunchedEffect
-        message = "Importo progetto…"
-        runCatching {
-            withContext(Dispatchers.IO) { store.importShared(uris, text, subject) }
-        }.onSuccess { imported ->
-            // Se stava registrando: chiude e salva il take prima di aprire
-            // il nuovo progetto, così niente take persi o mescolati.
-            if (engine.recording) {
-                engine.stopRecording()
-                withContext(Dispatchers.IO) {
-                    while (engine.recording) Thread.sleep(80)
-                    Thread.sleep(400)
-                }
+        // In coda su appScope: un secondo import non cancella il primo
+        // a metà (progetto orfano) e l'ordine di apertura resta quello vero.
+        appScope.launch {
+            importMutex.withLock {
+                val (uris, text, subject) = sharedParts(intent)
+                if (uris.isEmpty() && text.isNullOrBlank()) return@withLock
+                message = "Importo progetto…"
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        store.importShared(uris, text, subject)
+                    }
+                }.onSuccess { imported ->
+                    // Se stava registrando: chiude e aspetta che il take
+                    // sia unito e salvato prima di aprire il nuovo
+                    // progetto, così niente take persi o mescolati.
+                    if (engine.recording || engine.takeSaving) {
+                        engine.stopRecording()
+                        withContext(Dispatchers.IO) {
+                            val deadline = System.currentTimeMillis() + 30_000
+                            while ((engine.recording || engine.takeSaving) &&
+                                System.currentTimeMillis() < deadline) {
+                                Thread.sleep(80)
+                            }
+                        }
+                    }
+                    engine.stopAll(); refresh()
+                    openProject = imported; message = ""
+                }.onFailure { message = "Import non riuscito: ${it.message}" }
             }
-            engine.stopAll(); refresh(); openProject = imported; message = ""
-        }.onFailure { message = "Import non riuscito: ${it.message}" }
+        }
     }
 
     // Percorso principale: si sceglie DENTRO ZENO, mai dai file del telefono.
@@ -173,9 +195,14 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
         HomeScreen(
             projects = projects, message = message,
             onNew = {
-                appScope.launch(Dispatchers.IO) {
-                    val p = store.create()
-                    withContext(Dispatchers.Main) { refresh(); openProject = p }
+                if (!creating) {
+                    creating = true
+                    appScope.launch(Dispatchers.IO) {
+                        val p = store.create()
+                        withContext(Dispatchers.Main) {
+                            creating = false; refresh(); openProject = p
+                        }
+                    }
                 }
             },
             onChooseFromZeno = { chooseFromZeno() },
@@ -188,10 +215,23 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
             },
         )
     } else {
-        key(current.id) {
-            EditorScreen(store, engine, current, appScope, onBack = {
-                engine.stopAll(); refresh(); openProject = null
-            })
+        Column(Modifier.fillMaxSize()) {
+            if (message.isNotBlank()) {
+                // Anche dentro l'editor: un import fallito da ZENO si vede.
+                Text(message,
+                    color = if (message.startsWith("Importo")) Grey else Red,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            }
+            Box(Modifier.weight(1f)) {
+                key(current.id) {
+                    EditorScreen(store, engine, current, appScope, onBack = {
+                        engine.stopAll()
+                        engine.activeProjectId = null
+                        refresh(); openProject = null
+                    })
+                }
+            }
         }
     }
 }
@@ -204,7 +244,7 @@ fun HomeScreen(
 ) {
     Column(Modifier.fillMaxSize().padding(20.dp)) {
         Spacer(Modifier.height(24.dp))
-        Text("Studio", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+        Text("Zeno Baby Studio", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Text("Registra sul beat. Tutto manuale, nessun account.",
             color = Grey, fontSize = 15.sp)
         Spacer(Modifier.height(20.dp))

@@ -1,4 +1,4 @@
-# Studio separata (nome interno provvisorio)
+# Zeno Baby Studio
 
 App Android **nativa** (Kotlin + Jetpack Compose, niente WebView), separata
 da ZENO, **senza plugin e senza Auto-Tune** (decisione definitiva di
@@ -13,6 +13,15 @@ Nessun account, nessuna rete.
   beat (SEND_MULTIPLE mirato a `app.zeno.studio`); Studio crea il progetto
   e lo apre da solo, anche se era già aperta. Scelta progetto: pulsante Studio apre lista dentro ZENO, scelta lì, ritorno automatico testo+beat. Zip solo ripiego tecnico,
   pulsanti Beat/Testo separati, ricezione da Condividi.
+- **Registrazione a pezzi (spezzata comoda)**: scheda **Pezzi** (aperta di
+  default), testo diviso chiaro in pezzi toccabili — Barra / 4 barre /
+  Sezione — con tempi sul beat e spunta ✓ sui pezzi fatti. Tocca un
+  pezzo → conto 3·2·1 sempre → registra solo quel pezzo → si ferma da
+  solo a fine pezzo (o Stop grande) → passa al prossimo da solo.
+  **Ascolta** suona solo il pezzo, **Rifai** lo sostituisce pulito senza
+  code vecchie, unione con micro-fade 5 ms: niente click/tagli strani.
+  Senza testo: pezzi da ~8 s sul beat. Vale per Lead/Doppia/Sporche,
+  tutto manuale.
 - **Registrazione manuale** su 3 layer: Lead, Doppia, Sporche. Punch-in
   dalla posizione scelta sulla waveform, conto iniziale 3·2·1 (parte 3 s
   prima o silenzio contato a inizio traccia), take, annulla take,
@@ -40,6 +49,16 @@ Nessun account, nessuna rete.
 - **UNKNOWN finché non provata sul telefono vero**: lag, ANR, dropout,
   latenza monitor reale, allineamento punch-in, velocità export MP3.
   Senza quella prova l'app **non è pronta** e non va consegnata come tale.
+
+## Audit 0.8.0-prova (vc8)
+
+Correzioni da audit severo sul codice: race take/import/progetto nuovo,
+indietro durante caricamento, seek waveform, rifai allineato, vecchio
+take muto mentre registri, monitor che si spegne se stacchi le cuffie,
+beat WAV diretto, zip-bomb, undo sicuro, pezzi mai sovrapposti.
+Verifica locale: logica pura compilata ed eseguita (harness), file
+non-Compose compilati contro android.jar; Gradle/Compose e telefono
+vero restano da verificare in CI/sul Mi 10 Pro.
 
 ## Build
 

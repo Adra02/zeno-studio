@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="app.zeno.studio.LogicTest" tests="16" skipped="0" failures="0" errors="0" timestamp="2026-12-25T18:08:03" hostname="runnervmee2he" time="0.26">
+  <properties/>
+  <testcase name="mixClippaSenzaOverflow" classname="app.zeno.studio.LogicTest" time="0.004"/>
+  <testcase name="mixEscludeLayerArmatoEVolumiCorrotti" classname="app.zeno.studio.LogicTest" time="0.001"/>
+  <testcase name="pezziMaiSovrappostiNeOltreBeat" classname="app.zeno.studio.LogicTest" time="0.033"/>
+  <testcase name="mixSoloVolumiEMuteNessunEffetto" classname="app.zeno.studio.LogicTest" time="0.001"/>
+  <testcase name="pezziDaTestoBarraQuattroSezione" classname="app.zeno.studio.LogicTest" time="0.009"/>
+  <testcase name="nomeFileExportPulito" classname="app.zeno.studio.LogicTest" time="0.002"/>
+  <testcase name="mergePieceIntervalloVuotoNonToccaNiente" classname="app.zeno.studio.LogicTest" time="0.0"/>
+  <testcase name="headerWavCorretto" classname="app.zeno.studio.LogicTest" time="0.001"/>
+  <testcase name="mergeTakeAllungaLayer" classname="app.zeno.studio.LogicTest" time="0.0"/>
+  <testcase name="barraCheFinisceConDuePuntiNonSparisce" classname="app.zeno.studio.LogicTest" time="0.0"/>
+  <testcase name="mergePieceRifaiPulitoSenzaCodeNeClick" classname="app.zeno.studio.LogicTest" time="0.0"/>
+  <testcase name="mergeTakePunchInSovrascriveDaPosizione" classname="app.zeno.studio.LogicTest" time="0.0"/>
+  <testcase name="peaksMonoEStereo" classname="app.zeno.studio.LogicTest" time="0.0"/>
+  <testcase name="mp3VeroDaPcm" classname="app.zeno.studio.LogicTest" time="0.203"/>
+  <testcase name="contoInizialePartePrimaOSilenzioContato" classname="app.zeno.studio.LogicTest" time="0.0"/>
+  <testcase name="nomeFileConAccentiERangeAudioPiano" classname="app.zeno.studio.LogicTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

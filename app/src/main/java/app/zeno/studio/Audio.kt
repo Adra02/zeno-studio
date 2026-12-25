@@ -42,6 +42,9 @@ object BeatDecoder {
     private const val MAX_FRAMES = Logic.SAMPLE_RATE * 60 * 10
 
     fun decode(file: File, name: String): BeatPcm {
+        // WAV PCM (beat esportato da DAW/ZENO): MediaExtractor su alcuni
+        // telefoni non lo apre, il parser diretto è sicuro e veloce.
+        if (isWav(file)) return decodeWav(file, name)
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(file.absolutePath)
@@ -56,7 +59,11 @@ object BeatDecoder {
             extractor.selectTrack(track)
             val mime = format.getString(MediaFormat.KEY_MIME)!!
             var srcRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            var srcCh = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+            var srcCh = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            require(srcRate in 8000..192000 && srcCh in 1..8) {
+                "Beat con formato audio non supportato"
+            }
+            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
             val codec = MediaCodec.createDecoderByType(mime)
             try {
                 codec.configure(format, null, null, 0)
@@ -65,7 +72,11 @@ object BeatDecoder {
                 var rawSize = 0
                 val info = MediaCodec.BufferInfo()
                 var inputDone = false; var outputDone = false; var guard = 0
+                var lastProgress = System.currentTimeMillis()
                 while (!outputDone && guard++ < 4_000_000) {
+                    if (System.currentTimeMillis() - lastProgress > 15_000) {
+                        throw IllegalStateException("Beat non decodificabile (codec fermo)")
+                    }
                     if (!inputDone) {
                         val idx = codec.dequeueInputBuffer(10_000)
                         if (idx >= 0) {
@@ -77,7 +88,7 @@ object BeatDecoder {
                                 inputDone = true
                             } else {
                                 codec.queueInputBuffer(idx, 0, size, extractor.sampleTime, 0)
-                                extractor.advance()
+                                extractor.advance(); lastProgress = System.currentTimeMillis()
                             }
                         }
                     }
@@ -86,14 +97,25 @@ object BeatDecoder {
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             val f = codec.outputFormat
                             srcRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                            srcCh = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                            srcCh = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                            require(srcRate in 8000..192000 && srcCh in 1..8) {
+                                "Beat con formato audio non supportato"
+                            }
+                            if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                pcmEncoding = f.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            }
                         }
                         outIdx >= 0 -> {
                             val buf = codec.getOutputBuffer(outIdx)!!
                             buf.order(ByteOrder.LITTLE_ENDIAN)
                             buf.position(info.offset); buf.limit(info.offset + info.size)
-                            val count = buf.remaining() / 2
-                            require(rawSize + count <= MAX_FRAMES * 2) {
+                            val bytesPerSample = when (pcmEncoding) {
+                                AudioFormat.ENCODING_PCM_FLOAT -> 4
+                                AudioFormat.ENCODING_PCM_8BIT -> 1
+                                else -> 2
+                            }
+                            val count = buf.remaining() / bytesPerSample
+                            require((rawSize + count) / max(1, srcCh) <= MAX_FRAMES) {
                                 "Beat troppo lungo (max 10 minuti)"
                             }
                             if (rawSize + count > raw.size) {
@@ -101,8 +123,25 @@ object BeatDecoder {
                                 while (cap < rawSize + count) cap *= 2
                                 raw = raw.copyOf(cap)
                             }
-                            buf.asShortBuffer().get(raw, rawSize, count)
+                            when (pcmEncoding) {
+                                AudioFormat.ENCODING_PCM_FLOAT -> {
+                                    val fb = buf.asFloatBuffer()
+                                    for (i in 0 until count) {
+                                        raw[rawSize + i] = (fb.get(i) * 32767f)
+                                            .roundToInt().coerceIn(-32768, 32767).toShort()
+                                    }
+                                }
+                                AudioFormat.ENCODING_PCM_8BIT -> {
+                                    for (i in 0 until count) {
+                                        raw[rawSize + i] =
+                                            ((buf.get(info.offset + i).toInt() and 0xFF) - 128)
+                                                .times(256).toShort()
+                                    }
+                                }
+                                else -> buf.asShortBuffer().get(raw, rawSize, count)
+                            }
                             rawSize += count
+                            lastProgress = System.currentTimeMillis()
                             codec.releaseOutputBuffer(outIdx, false)
                             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                                 outputDone = true
@@ -117,12 +156,18 @@ object BeatDecoder {
                     for (i in 0 until srcFrames) {
                         stereo[i * 2] = raw[i]; stereo[i * 2 + 1] = raw[i]
                     }
-                } else {
+                } else if (srcCh == 2) {
                     System.arraycopy(raw, 0, stereo, 0, srcFrames * 2)
+                } else {
+                    // Oltre 2 canali: primi due (L/R), niente stride sbagliato.
+                    for (i in 0 until srcFrames) {
+                        stereo[i * 2] = raw[i * srcCh]
+                        stereo[i * 2 + 1] = raw[i * srcCh + 1]
+                    }
                 }
                 if (srcRate == Logic.SAMPLE_RATE) return BeatPcm(stereo, name)
                 val outFrames = (srcFrames.toLong() * Logic.SAMPLE_RATE / srcRate).toInt()
-                require(outFrames <= MAX_FRAMES) { "Beat troppo lungo (max 10 minuti)" }
+                require(outFrames <= Logic.SAMPLE_RATE * 60 * 10) { "Beat troppo lungo (max 10 minuti)" }
                 val out = ShortArray(outFrames * 2)
                 for (i in 0 until outFrames) {
                     val srcPos = i.toDouble() * srcRate / Logic.SAMPLE_RATE
@@ -146,11 +191,118 @@ object BeatDecoder {
     }
 }
 
+    private fun isWav(file: File): Boolean = runCatching {
+        file.inputStream().use { ins ->
+            val h = ByteArray(12); ins.read(h) == 12 &&
+                String(h, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                String(h, 8, 4, Charsets.US_ASCII) == "WAVE"
+        }
+    }.getOrDefault(false)
+
+    /** WAV PCM 16/24-bit o float32, mono/stereo/multicanale -> 48k stereo. */
+    private fun decodeWav(file: File, name: String): BeatPcm {
+        RandomAccessFile(file, "r").use { raf ->
+            val head = ByteArray(12); raf.readFully(head)
+            var channels = 0; var rate = 0; var bits = 16; var audioFmt = 1
+            while (raf.filePointer + 8 <= raf.length()) {
+                val idB = ByteArray(4); raf.readFully(idB)
+                val id = String(idB, Charsets.US_ASCII)
+                val szB = ByteArray(4); raf.readFully(szB)
+                val size = ByteBuffer.wrap(szB).order(ByteOrder.LITTLE_ENDIAN)
+                    .int.toLong() and 0xFFFFFFFFL
+                when (id) {
+                    "fmt " -> {
+                        val fmt = ByteArray(min(size, 40L).toInt())
+                        raf.readFully(fmt)
+                        val bb = ByteBuffer.wrap(fmt).order(ByteOrder.LITTLE_ENDIAN)
+                        if (fmt.size >= 16) {
+                            audioFmt = bb.getShort(0).toInt()
+                            channels = bb.getShort(2).toInt()
+                            rate = bb.getInt(4); bits = bb.getShort(14).toInt()
+                        }
+                        raf.seek(raf.filePointer + (size - fmt.size) + (size % 2))
+                    }
+                    "data" -> {
+                        require(channels in 1..8 && rate in 8000..192000) {
+                            "WAV con formato non supportato"
+                        }
+                        val bytesPer = when {
+                            audioFmt == 3 && bits == 32 -> 4
+                            bits == 24 -> 3
+                            bits == 16 -> 2
+                            bits == 8 -> 1
+                            else -> throw IllegalStateException(
+                                "WAV $bits bit non supportato")
+                        }
+                        val avail = min(size, raf.length() - raf.filePointer)
+                        val srcFrames = (avail / (bytesPer * channels)).toInt()
+                        require(srcFrames in 1..Logic.SAMPLE_RATE * 60 * 10) {
+                            "Beat troppo lungo (max 10 minuti)"
+                        }
+                        val stereo = ShortArray(srcFrames * 2)
+                        val buf = ByteArray(65536)
+                        var frame = 0
+                        while (frame < srcFrames) {
+                            val want = min(buf.size.toLong(),
+                                (srcFrames - frame).toLong() * bytesPer * channels).toInt()
+                            val read = raf.read(buf, 0, want)
+                            if (read <= 0) break
+                            val n = read / (bytesPer * channels)
+                            for (i in 0 until n) {
+                                for (c in 0..1) {
+                                    val ch = if (channels == 1) 0 else c
+                                    val o = (i * channels + ch) * bytesPer
+                                    stereo[(frame + i) * 2 + c] = when (bytesPer) {
+                                        4 -> (ByteBuffer.wrap(buf, o, 4)
+                                            .order(ByteOrder.LITTLE_ENDIAN).float * 32767f)
+                                            .roundToInt().coerceIn(-32768, 32767).toShort()
+                                        3 -> (((buf[o + 2].toInt() shl 16) or
+                                            ((buf[o + 1].toInt() and 0xFF) shl 8) or
+                                            (buf[o].toInt() and 0xFF)) shr 8).toShort()
+                                        1 -> (((buf[o].toInt() and 0xFF) - 128) * 256).toShort()
+                                        else -> ((buf[o].toInt() and 0xFF) or
+                                            (buf[o + 1].toInt() shl 8)).toShort()
+                                    }
+                                }
+                            }
+                            frame += n
+                        }
+                        val usable = if (frame == srcFrames) stereo
+                            else stereo.copyOf(frame * 2)
+                        require(usable.isNotEmpty()) { "Beat vuoto o non leggibile" }
+                        if (rate == Logic.SAMPLE_RATE) return BeatPcm(usable, name)
+                        val srcF = usable.size / 2
+                        val outFrames = (srcF.toLong() * Logic.SAMPLE_RATE / rate).toInt()
+                        require(outFrames <= Logic.SAMPLE_RATE * 60 * 10) {
+                            "Beat troppo lungo (max 10 minuti)"
+                        }
+                        val out = ShortArray(outFrames * 2)
+                        for (i in 0 until outFrames) {
+                            val srcPos = i.toDouble() * rate / Logic.SAMPLE_RATE
+                            val s0 = floor(srcPos).toInt().coerceIn(0, srcF - 1)
+                            val s1 = min(srcF - 1, s0 + 1)
+                            val frac = (srcPos - s0).toFloat()
+                            for (c in 0..1) {
+                                val a = usable[s0 * 2 + c].toFloat()
+                                val b = usable[s1 * 2 + c].toFloat()
+                                out[i * 2 + c] = (a + (b - a) * frac).roundToInt()
+                                    .coerceIn(-32768, 32767).toShort()
+                            }
+                        }
+                        return BeatPcm(out, name)
+                    }
+                    else -> raf.seek(raf.filePointer + size + (size % 2))
+                }
+            }
+            throw IllegalStateException("WAV senza audio")
+        }
+    }
+
 object Wav {
     /** Scrive WAV mono in streaming (layer), atomico via tmp. Solo thread IO. */
     fun writeMono(file: File, samples: ShortArray) {
         file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, file.name + ".tmp")
+        val tmp = File(file.parentFile, file.name + "." + System.nanoTime() + ".tmp")
         BufferedOutputStream(FileOutputStream(tmp)).use { out ->
             out.write(Logic.wavHeader(samples.size * 2, 1))
             writeShorts(out, samples, samples.size)
@@ -179,10 +331,12 @@ object Wav {
                 val idBytes = ByteArray(4); raf.readFully(idBytes)
                 val id = String(idBytes, Charsets.US_ASCII)
                 val sizeBytes = ByteArray(4); raf.readFully(sizeBytes)
-                val size = ByteBuffer.wrap(sizeBytes).order(ByteOrder.LITTLE_ENDIAN).int
+                // Unsigned: 0xFFFFFFFF (streaming) = fino a fine file.
+                val size = ByteBuffer.wrap(sizeBytes).order(ByteOrder.LITTLE_ENDIAN)
+                    .int.toLong() and 0xFFFFFFFFL
                 when (id) {
                     "fmt " -> {
-                        val fmt = ByteArray(min(size, 16)); raf.readFully(fmt)
+                        val fmt = ByteArray(min(size, 16L).toInt()); raf.readFully(fmt)
                         if (fmt.size >= 4) {
                             channels = ByteBuffer.wrap(fmt, 2, 2)
                                 .order(ByteOrder.LITTLE_ENDIAN).short.toInt().coerceIn(1, 2)
@@ -190,8 +344,9 @@ object Wav {
                         raf.seek(raf.filePointer + (size - fmt.size) + (size % 2))
                     }
                     "data" -> {
-                        val frames = (min(size.toLong(), raf.length() - raf.filePointer) /
-                            (2 * channels)).toInt()
+                        val frames = (min(size, raf.length() - raf.filePointer) /
+                            (2 * channels)).coerceAtMost(
+                                Logic.SAMPLE_RATE.toLong() * 60 * 15).toInt()
                         val out = ShortArray(frames)
                         val buf = ByteArray(65536)
                         var done = 0
@@ -227,7 +382,13 @@ data class LatencyInfo(val estimatedMonitorMs: Double, val underruns: Int,
  * (nessun effetto) solo con cuffie cablate. Loop audio senza allocazioni.
  * Start/stop non bloccano mai il main thread (niente join in UI).
  */
-class AudioEngine(private val context: Context) {
+class AudioEngine(context: Context) {
+    private val context: Context = context.applicationContext
+    /** Progetto aperto nell'editor: le operazioni async vecchie non
+     *  devono mai toccare beat/layer del progetto nuovo. */
+    @Volatile var activeProjectId: String? = null
+    /** True mentre il take appena fermato viene unito/salvato su IO. */
+    @Volatile var takeSaving: Boolean = false
     val mix = MixSettings()
     @Volatile var beat: BeatPcm? = null
     val layers = arrayOfNulls<ShortArray>(Logic.LAYERS)
@@ -235,12 +396,18 @@ class AudioEngine(private val context: Context) {
 
     @Volatile var positionFrames: Long = 0; private set
     @Volatile var punchFrame: Long = 0; private set
+    @Volatile var recordEndFrame: Long = Long.MAX_VALUE; private set
     @Volatile var playing: Boolean = false; private set
     @Volatile var recording: Boolean = false; private set
     @Volatile var inputLevel: Float = 0f; private set
     @Volatile var lastError: String = ""; private set
     @Volatile var underruns: Int = 0; private set
     @Volatile var monitorActive: Boolean = false; private set
+    @Volatile var recordingLayer: Int = -1; private set
+    // Un record loop alla volta: stop+record rapido non deve far
+    // interferire il finally del vecchio col nuovo take.
+    @Volatile private var recordBusy: Boolean = false
+    @Volatile private var currentTrack: AudioTrack? = null
 
     private val playSession = AtomicInteger(0)
     private val recordSession = AtomicInteger(0)
@@ -256,6 +423,7 @@ class AudioEngine(private val context: Context) {
         if (recording) return
         positionFrames = (ms * Logic.SAMPLE_RATE / 1000)
             .coerceIn(0, max(0L, totalFrames))
+        runCatching { currentTrack?.flush() }
     }
     fun positionMs(): Long = max(0L, positionFrames) * 1000 / Logic.SAMPLE_RATE
     fun durationMs(): Long = totalFrames * 1000 / Logic.SAMPLE_RATE
@@ -268,8 +436,7 @@ class AudioEngine(private val context: Context) {
         return am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
             it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
                 it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
-                it.type == AudioDeviceInfo.TYPE_USB_DEVICE
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET
         }
     }
 
@@ -317,6 +484,9 @@ class AudioEngine(private val context: Context) {
     fun pause() {
         playSession.incrementAndGet()
         playing = false
+        // Svuota subito il buffer udibile: niente coda vecchia dopo stop/seek.
+        runCatching { currentTrack?.pause() }
+        runCatching { currentTrack?.flush() }
     }
 
     fun stopAll() {
@@ -334,13 +504,19 @@ class AudioEngine(private val context: Context) {
         val block = 1024
         val out = ShortArray(block * 2)
         var endedNaturally = false
+        currentTrack = track
         try {
             track.play()
             while (playSession.get() == session) {
                 val pos = positionFrames
                 if (pos >= totalFrames && !recording) { endedNaturally = true; break }
+                if (recording && pos >= recordEndFrame && recordEndFrame != Long.MAX_VALUE) break
+                // Mentre registri, il vecchio take del layer armato non
+                // suona dal punch-in: senti beat + altre voci + te stesso.
+                val exclude = if (recording && pos >= punchFrame) recordingLayer else -1
                 Logic.mixBlock(out, block, pos, beat?.samples, mix.beatVol,
-                    layers, mix.layerVol, mix.layerMute, voiceOnly = false)
+                    layers, mix.layerVol, mix.layerMute, voiceOnly = false,
+                    excludeLayer = exclude)
                 var written = 0
                 while (written < out.size && playSession.get() == session) {
                     val w = track.write(out, written, out.size - written)
@@ -353,6 +529,7 @@ class AudioEngine(private val context: Context) {
         } catch (e: Exception) {
             lastError = "Riproduzione fermata: ${e.message}"
         } finally {
+            if (currentTrack === track) currentTrack = null
             runCatching { track.stop() }; runCatching { track.release() }
             if (playSession.get() == session) {
                 playing = false
@@ -361,20 +538,34 @@ class AudioEngine(private val context: Context) {
         }
     }
 
+    /** Voce pulita: UNPROCESSED se il telefono lo supporta davvero. */
+    private fun audioSource(): Int {
+        if (Build.VERSION.SDK_INT >= 24) {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (am?.getProperty(
+                    AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true") {
+                return MediaRecorder.AudioSource.UNPROCESSED
+            }
+        }
+        return if (Build.VERSION.SDK_INT >= 29)
+            MediaRecorder.AudioSource.VOICE_PERFORMANCE
+        else MediaRecorder.AudioSource.VOICE_RECOGNITION
+    }
+
     /**
      * Registra sul layer scelto dal punch-in (posizione attuale).
      * Col conto: parte 3 s prima (o silenzio contato se a inizio traccia),
      * cattura solo dal punch-in. Ritorna false se microfono non disponibile.
      */
-    fun startRecording(layer: Int): Boolean {
-        if (recording) return false
+    fun startRecording(layer: Int, endFrame: Long = Long.MAX_VALUE): Boolean {
+        if (recording || recordBusy || takeSaving) return false
+        if (layer !in 0 until Logic.LAYERS) return false
         val minBuf = AudioRecord.getMinBufferSize(Logic.SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (minBuf <= 0) { lastError = "Microfono non disponibile"; return false }
         val recorder = try {
             AudioRecord(
-                if (Build.VERSION.SDK_INT >= 29) MediaRecorder.AudioSource.VOICE_PERFORMANCE
-                else MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                audioSource(),
                 Logic.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT, max(minBuf, 4096))
         } catch (e: SecurityException) {
@@ -385,7 +576,11 @@ class AudioEngine(private val context: Context) {
             runCatching { recorder.release() }; return false
         }
         punchFrame = positionFrames.coerceAtLeast(0L)
+        recordEndFrame = if (endFrame > punchFrame) endFrame else Long.MAX_VALUE
         positionFrames = Logic.countInStartFrame(punchFrame, mix.countIn)
+        recordingLayer = layer
+        recordBusy = true
+        takeSaving = true // dall'inizio: import/back aspettano il salvataggio
         recording = true
         val session = recordSession.incrementAndGet()
         Thread({ recordLoop(recorder, layer, session) }, "studio-rec").apply {
@@ -401,16 +596,19 @@ class AudioEngine(private val context: Context) {
         val block = 512
         val buf = ShortArray(block)
         val monitorBuf = ShortArray(block * 2)
-        var captured = ShortArray(1 shl 18)
+        // Preallocato sulla durata del pezzo: niente copie nel loop audio.
+        val expected = if (recordEndFrame != Long.MAX_VALUE)
+            (recordEndFrame - punchFrame).coerceIn(block.toLong(),
+                Logic.SAMPLE_RATE.toLong() * 60 * 10).toInt() + block
+            else Logic.SAMPLE_RATE * 60 * 3
+        var captured = ShortArray(expected)
         var capturedSize = 0
+        var blocks = 0
         try {
             recorder.startRecording()
-            // Monitor voce pulita: solo cuffie cablate (niente feedback/latenza BT).
-            if (mix.monitorOn && wiredHeadphones()) {
-                monitorTrack = newLowLatencyTrack().apply { play() }
-                monitorActive = true
-            }
             while (recording && recordSession.get() == session) {
+                if (positionFrames >= recordEndFrame) break // fine pezzo: stop da solo
+                val posBefore = positionFrames
                 val read = recorder.read(buf, 0, block)
                 if (read <= 0) {
                     if (read < 0) { lastError = "Errore microfono $read"; break }
@@ -421,21 +619,46 @@ class AudioEngine(private val context: Context) {
                     val a = abs(buf[i].toInt()); if (a > peak) peak = a
                 }
                 inputLevel = peak / 32768f
-                if (positionFrames >= punchFrame) {
-                    if (capturedSize + read > captured.size) {
-                        captured = captured.copyOf(max(captured.size * 2, capturedSize + read))
+                // Cattura solo dal punch-in, tagliando il blocco a cavallo.
+                val skip = (punchFrame - posBefore).coerceIn(0L, read.toLong()).toInt()
+                val takeCount = read - skip
+                if (takeCount > 0 && posBefore + read > punchFrame) {
+                    if (capturedSize + takeCount > captured.size) {
+                        captured = captured.copyOf(
+                            max(captured.size * 2, capturedSize + takeCount))
                     }
-                    System.arraycopy(buf, 0, captured, capturedSize, read)
-                    capturedSize += read
+                    System.arraycopy(buf, skip, captured, capturedSize, takeCount)
+                    capturedSize += takeCount
+                }
+                // Monitor voce pulita solo cuffie cablate, ricontrollato
+                // ~ogni mezzo secondo: cuffie staccate = monitor spento
+                // subito (niente feedback), toggle rispettato in diretta.
+                if (blocks++ % 48 == 0) {
+                    val want = mix.monitorOn && wiredHeadphones()
+                    if (want && monitorTrack == null) {
+                        monitorTrack = runCatching {
+                            newLowLatencyTrack().apply { play() }
+                        }.getOrNull()
+                        monitorActive = monitorTrack != null
+                    } else if (!want && monitorTrack != null) {
+                        runCatching { monitorTrack?.stop() }
+                        runCatching { monitorTrack?.release() }
+                        monitorTrack = null; monitorActive = false
+                    }
                 }
                 if (monitorTrack != null) {
-                    val g = mix.monitorVol / 100f
+                    val g = if (mix.monitorVol.isFinite())
+                        mix.monitorVol.coerceIn(0f, 150f) / 100f else 0f
                     for (i in 0 until read) {
                         val v = (buf[i] * g).roundToInt()
                             .coerceIn(-32768, 32767).toShort()
                         monitorBuf[i * 2] = v; monitorBuf[i * 2 + 1] = v
                     }
-                    monitorTrack.write(monitorBuf, 0, read * 2)
+                    // Non bloccante: il monitor non deve mai fermare il mic.
+                    runCatching {
+                        monitorTrack?.write(monitorBuf, 0, read * 2,
+                            AudioTrack.WRITE_NON_BLOCKING)
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -445,9 +668,23 @@ class AudioEngine(private val context: Context) {
             runCatching { monitorTrack?.stop() }; runCatching { monitorTrack?.release() }
             monitorActive = false
             inputLevel = 0f
-            recording = false
-            pause()
-            onRecordingStopped?.invoke(layer, punchFrame, captured.copyOf(capturedSize))
+            if (recordSession.get() == session) {
+                recording = false
+                recordingLayer = -1
+                // Fermato durante il conto: torna al punch, niente
+                // posizione negativa che suona silenzio al prossimo play.
+                if (capturedSize == 0 && positionFrames < punchFrame) {
+                    positionFrames = punchFrame
+                }
+                pause()
+            }
+            takeSaving = onRecordingStopped != null
+            try {
+                onRecordingStopped?.invoke(layer, punchFrame,
+                    captured.copyOf(capturedSize))
+            } finally {
+                recordBusy = false
+            }
         }
     }
 

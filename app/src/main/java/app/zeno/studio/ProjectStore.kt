@@ -22,8 +22,11 @@ data class StudioProject(
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
-class ProjectStore(private val context: Context) {
+class ProjectStore(context: Context) {
+    private val context: Context = context.applicationContext
     private val base = File(context.filesDir, "projects").apply { mkdirs() }
+    // Progetti eliminati: un autosave in coda non deve resuscitarli.
+    private val deleted = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val saveExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "studio-save").apply { isDaemon = true }
     }
@@ -55,7 +58,9 @@ class ProjectStore(private val context: Context) {
     }
 
     fun loadMeta(id: String): StudioProject? {
-        if (!File(base, id).isDirectory) return null
+        if (id in deleted) return null
+        // Senza meta non è un progetto (cartella residua): niente fantasmi.
+        if (!File(File(base, id), "meta.properties").isFile) return null
         val meta = readMeta(id)
         return StudioProject(
             id = id,
@@ -76,6 +81,8 @@ class ProjectStore(private val context: Context) {
 
     /** Scrittura sincrona: solo da thread IO/executor, mai dal main. */
     fun save(p: StudioProject, mix: MixSettings) {
+        if (p.id in deleted) return
+        mix.sanitize()
         val d = dir(p.id)
         val tmp = File(d, "lyrics.txt.tmp")
         tmp.writeText(p.lyrics, Charsets.UTF_8)
@@ -95,6 +102,8 @@ class ProjectStore(private val context: Context) {
         meta.setProperty("monitorVol", mix.monitorVol.toString())
         meta.setProperty("countIn", mix.countIn.toString())
         meta.setProperty("selectedLayer", mix.selectedLayer.toString())
+        meta.setProperty("pieceSizeOrdinal", mix.pieceSizeOrdinal.toString())
+        meta.setProperty("selectedPiece", mix.selectedPiece.toString())
         val mtmp = File(d, "meta.properties.tmp")
         mtmp.outputStream().use { meta.store(it, "studio") }
         if (!mtmp.renameTo(File(d, "meta.properties"))) {
@@ -110,6 +119,7 @@ class ProjectStore(private val context: Context) {
     }
 
     fun loadMix(id: String, into: MixSettings) {
+        into.copyFrom(MixSettings()) // default puliti: niente mix del progetto prima
         val meta = readMeta(id)
         fun f(k: String, cur: Float) = meta.getProperty(k)?.toFloatOrNull() ?: cur
         into.beatVol = f("beatVol", into.beatVol)
@@ -124,9 +134,20 @@ class ProjectStore(private val context: Context) {
         into.countIn = meta.getProperty("countIn")?.toBooleanStrictOrNull() ?: into.countIn
         into.selectedLayer = meta.getProperty("selectedLayer")?.toIntOrNull()
             ?.coerceIn(0, Logic.LAYERS - 1) ?: into.selectedLayer
+        into.pieceSizeOrdinal = meta.getProperty("pieceSizeOrdinal")?.toIntOrNull()
+            ?: into.pieceSizeOrdinal
+        into.selectedPiece = meta.getProperty("selectedPiece")?.toIntOrNull()
+            ?: into.selectedPiece
+        into.sanitize()
     }
 
-    fun delete(id: String) { runCatching { File(base, id).deleteRecursively() } }
+    /** Eliminazione accodata dopo gli autosave pendenti, con tombstone. */
+    fun delete(id: String) {
+        deleted += id
+        saveExecutor.execute {
+            runCatching { File(base, id).deleteRecursively() }
+        }
+    }
 
     // --- Annulla take: backup del layer prima dell'ultimo take/elimina ---
     fun hasUndo(id: String, layer: Int): Boolean = undoMarker(id, layer).isFile
@@ -146,17 +167,24 @@ class ProjectStore(private val context: Context) {
     fun applyUndo(id: String, layer: Int): ShortArray? {
         val marker = undoMarker(id, layer)
         val kind = runCatching { marker.readText().trim() }.getOrDefault("")
-        marker.delete()
-        return if (kind == "file") {
-            val restored = Wav.readMono(layerBackup(id, layer))
-            layerBackup(id, layer).delete()
-            if (restored.isEmpty()) {
-                layerFile(id, layer).delete(); null
-            } else {
-                Wav.writeMono(layerFile(id, layer), restored); restored
+        return when (kind) {
+            "file" -> {
+                val restored = runCatching { Wav.readMono(layerBackup(id, layer)) }
+                    .getOrDefault(ShortArray(0))
+                if (restored.isEmpty()) {
+                    // Backup mancante/rovinato: mai cancellare il take attuale.
+                    marker.delete()
+                    runCatching { Wav.readMono(layerFile(id, layer)) }
+                        .getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
+                } else {
+                    marker.delete(); layerBackup(id, layer).delete()
+                    Wav.writeMono(layerFile(id, layer), restored); restored
+                }
             }
-        } else {
-            layerFile(id, layer).delete(); null
+            "empty" -> { marker.delete(); layerFile(id, layer).delete(); null }
+            // Marker corrotto/sconosciuto: non toccare niente.
+            else -> runCatching { Wav.readMono(layerFile(id, layer)) }
+                .getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
         }
     }
 
@@ -178,7 +206,7 @@ class ProjectStore(private val context: Context) {
     /** Copia in streaming con tetto, atomica. Solo IO. */
     fun copyUriTo(uri: Uri, dest: File): Long {
         dest.parentFile?.mkdirs()
-        val tmp = File(dest.parentFile, dest.name + ".tmp")
+        val tmp = File(dest.parentFile, dest.name + "." + System.nanoTime() + ".tmp")
         var total = 0L
         val input = context.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("File non leggibile")
@@ -210,7 +238,7 @@ class ProjectStore(private val context: Context) {
                 require(total <= MAX_TEXT_BYTES) { "Testo troppo grande" }
                 out.write(buf, 0, r)
             }
-            out.toString(Charsets.UTF_8.name())
+            out.toString(Charsets.UTF_8.name()).trim('\uFEFF')
         }
     }
 
@@ -222,7 +250,8 @@ class ProjectStore(private val context: Context) {
     fun importShared(uris: List<Uri>, extraText: String?, subject: String?): StudioProject {
         val zip = uris.firstOrNull {
             displayName(it).lowercase().endsWith(".zip") ||
-                (context.contentResolver.getType(it) ?: "").contains("zip")
+                (runCatching { context.contentResolver.getType(it) }.getOrNull() ?: "")
+                    .contains("zip")
         }
         if (zip != null) return importZip(zip)
         val p = create(subject?.takeIf { it.isNotBlank() }?.take(60) ?: "Importato")
@@ -230,7 +259,8 @@ class ProjectStore(private val context: Context) {
             var found = false
             for (uri in uris) {
                 val name = displayName(uri)
-                val type = context.contentResolver.getType(uri) ?: ""
+                val type = runCatching { context.contentResolver.getType(uri) }
+                    .getOrNull() ?: ""
                 when {
                     name.lowercase().endsWith(".txt") || type.startsWith("text/") -> {
                         p.lyrics = readTextUri(uri); found = true
@@ -245,8 +275,7 @@ class ProjectStore(private val context: Context) {
             }
             require(found) { "Nella condivisione non c'è testo né beat" }
             if (subject.isNullOrBlank()) {
-                p.title = p.lyrics.lines().firstOrNull { it.isNotBlank() }
-                    ?.trim()?.take(60) ?: p.title
+                p.title = Logic.deriveTitle(p.lyrics) ?: p.title
             }
             save(p, MixSettings())
             return p
@@ -264,7 +293,9 @@ class ProjectStore(private val context: Context) {
                 ?: throw IllegalStateException("Zip non leggibile")
             ZipInputStream(input).use { zip ->
                 var entry = zip.nextEntry
-                while (entry != null) {
+                var entries = 0; var skippedBytes = 0L
+                while (entry != null && !(foundText && foundBeat)) {
+                    require(++entries <= 100) { "Zip con troppi file" }
                     val name = entry.name.substringAfterLast('/').lowercase()
                     when {
                         !entry.isDirectory && name.endsWith(".txt") && !foundText -> {
@@ -280,8 +311,7 @@ class ProjectStore(private val context: Context) {
                             }
                             p.lyrics = out.toString(Charsets.UTF_8.name())
                             foundText = true
-                            p.title = p.lyrics.lines().firstOrNull { it.isNotBlank() }
-                                ?.trim()?.take(60) ?: p.title
+                            p.title = Logic.deriveTitle(p.lyrics) ?: p.title
                         }
                         !entry.isDirectory && isAudioName(name) && !foundBeat -> {
                             val dest = beatFile(p.id)
@@ -302,8 +332,15 @@ class ProjectStore(private val context: Context) {
                             foundBeat = true
                         }
                         else -> {
+                            // Tetto anti zip-bomb anche sulle entry ignorate.
                             val buf = ByteArray(32 * 1024)
-                            while (zip.read(buf) >= 0) { }
+                            while (true) {
+                                val r = zip.read(buf); if (r < 0) break
+                                skippedBytes += r
+                                require(skippedBytes <= 50L * 1024 * 1024) {
+                                    "Zip troppo grande"
+                                }
+                            }
                         }
                     }
                     zip.closeEntry()
@@ -323,7 +360,7 @@ class ProjectStore(private val context: Context) {
             .any { name.lowercase().endsWith(it) }
 
     companion object {
-        const val MAX_TEXT_BYTES = 2 * 1024 * 1024
+        const val MAX_TEXT_BYTES = 512 * 1024
         const val MAX_BEAT_BYTES = 300L * 1024 * 1024
     }
 }
