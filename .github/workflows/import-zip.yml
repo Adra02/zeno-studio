@@ -21,21 +21,16 @@ jobs:
           ROOT=$(find /tmp/src \( -name settings.gradle -o -name settings.gradle.kts \) -printf '%h\n' | sort | head -1)
           test -n "$ROOT"
           rsync -a --delete --exclude '.git' --exclude '.github/workflows' --exclude 'zeno-studio-separata-sorgente.zip' "$ROOT"/ ./
+          rm -rf app/build build .gradle
           python3 - <<'PY'
           import pathlib
-          for name in ['.github/workflows/android.yml', 'README.md']:
-              q = pathlib.Path(name)
-              if q.exists():
-                  t = q.read_text()
-                  t = t.replace('0.14.0-prova', '0.15.0-prova')
-                  t = t.replace("versionCode='14'", "versionCode='15'")
-                  q.write_text(t)
+          q = pathlib.Path('README.md')
+          if q.exists():
+              q.write_text(q.read_text().replace('0.14.0-prova', '0.15.0-prova'))
           PY
           grep -R "0.15.0-prova" app/build.gradle app/build.gradle.kts 2>/dev/null || grep -R "0.15.0-prova" app/
           grep -RE "versionCode[^0-9]*15" app/build.gradle app/build.gradle.kts 2>/dev/null || grep -RE "versionCode[^0-9]*15" app/
-          grep -q "0.15.0-prova" .github/workflows/android.yml
-          grep -q "versionCode='15'" .github/workflows/android.yml
-          rm -f zeno-studio-separata-sorgente.zip .github/workflows/import-zip.yml
+          rm -f zeno-studio-separata-sorgente.zip
           git status --short
       - uses: actions/setup-java@v4
         with:
@@ -63,6 +58,8 @@ jobs:
       - name: Commit imported source
         run: |
           set -eux
+          rm -rf app/build build .gradle
+          git checkout -- .github/workflows/
           git config user.name github-actions
           git config user.email github-actions@github.com
           git add -A -- ':!studio.apk'
