@@ -46,13 +46,13 @@ class LogicTest {
 
     @Test fun mixSoloVolumiEMuteNessunEffetto() {
         val beat = shortArrayOf(1000, -1000, 2000, -2000)
-        val lead = shortArrayOf(500, 500)
-        val layers = arrayOf<ShortArray?>(lead, null, shortArrayOf(9999, 9999))
+        val voce1 = shortArrayOf(500, 500)
+        val layers = arrayOf<ShortArray?>(voce1, null, shortArrayOf(9999, 9999))
         val out = ShortArray(4)
         Logic.mixBlock(out, 2, 0, beat, 100f, layers,
             floatArrayOf(100f, 100f, 100f),
             booleanArrayOf(false, false, true), voiceOnly = false)
-        // beat intatto + lead, sporche in mute escluse
+        // beat intatto + Voce 1, Voce 3 in mute esclusa
         assertArrayEquals(shortArrayOf(1500, -500, 2500, -1500), out)
         // stem voce: niente beat
         Logic.mixBlock(out, 2, 0, beat, 100f, layers,
@@ -150,7 +150,7 @@ class LogicTest {
             arrayOf(shortArrayOf(500), shortArrayOf(700), null),
             floatArrayOf(100f, Float.POSITIVE_INFINITY, 100f),
             BooleanArray(3), voiceOnly = false, excludeLayer = 0)
-        // beat NaN = 0, lead escluso (vecchio take muto mentre registri),
+        // beat NaN = 0, Voce 1 esclusa (vecchio take muto mentre registri),
         // volume infinito = 0: silenzio, nessun crash.
         assertArrayEquals(shortArrayOf(0, 0), out)
     }
@@ -207,11 +207,14 @@ class LogicTest {
             when (Logic.classifyImport(name, name, type)) {
                 Logic.ImportKind.TEXT ->
                     lyrics = Logic.mergeLyrics(lyrics, content ?: "")
-                Logic.ImportKind.AUDIO -> beat = name
-                Logic.ImportKind.UNKNOWN ->
-                    if (lyrics.isBlank() && Logic.looksLikeText(content ?: "")) {
-                        lyrics = content ?: ""
+                Logic.ImportKind.AUDIO -> if (beat.isBlank()) beat = name
+                Logic.ImportKind.UNKNOWN -> {
+                    if (Logic.looksLikeText(content ?: "")) {
+                        lyrics = Logic.mergeLyrics(lyrics, content ?: "")
+                    } else if (beat.isBlank()) {
+                        beat = name
                     }
+                }
             }
         }
         return lyrics to beat
@@ -236,6 +239,17 @@ class LogicTest {
         // File piu' completo di EXTRA_TEXT troncato: vince il file.
         assertEquals(testo to "beat.mp3",
             simulateImport("prima barra", streams))
+        // Beat senza estensione/MIME con EXTRA_TEXT presente: non si
+        // scarta, e' il beat (testo gia' arrivato dall'intent).
+        val unknownBeat = listOf(Triple("file", "application/octet-stream", null))
+        assertEquals(testo to "file", simulateImport(testo, unknownBeat))
+        // Primo beat vince, il secondo audio non lo sostituisce.
+        val twoBeats = listOf(
+            Triple("testo.txt", "text/plain", testo),
+            Triple("beat.mp3", "audio/mpeg", null),
+            Triple("altro.mp3", "audio/mpeg", null),
+        )
+        assertEquals(testo to "beat.mp3", simulateImport(null, twoBeats))
     }
 
     @Test fun classificazioneNonMescolaTestoEBeat() {
@@ -319,5 +333,56 @@ class LogicTest {
         val copy = MixSettings().apply { copyFrom(mix) }
         assertTrue(copy.layerLock[0])
         assertTrue(!copy.layerLock[1])
+    }
+
+    @Test fun soloFaSuonareSoloLeVociInSolo() {
+        val out = ShortArray(2)
+        val layers = arrayOf<ShortArray?>(
+            shortArrayOf(500), shortArrayOf(700), null)
+        Logic.mixBlock(out, 1, 0, shortArrayOf(1000, 1000), 100f,
+            layers, floatArrayOf(100f, 100f, 100f), BooleanArray(3),
+            voiceOnly = false,
+            layerSolo = booleanArrayOf(false, true, false))
+        // Beat + sola Voce 2 in solo: Voce 1 fuori.
+        assertArrayEquals(shortArrayOf(1700, 1700), out)
+        // Stem con solo: niente beat, solo Voce 2.
+        Logic.mixBlock(out, 1, 0, shortArrayOf(1000, 1000), 100f,
+            layers, floatArrayOf(100f, 100f, 100f), BooleanArray(3),
+            voiceOnly = true,
+            layerSolo = booleanArrayOf(false, true, false))
+        assertArrayEquals(shortArrayOf(700, 700), out)
+        // Solo + mute insieme: il mute vince, silenzio voce.
+        Logic.mixBlock(out, 1, 0, null, 100f,
+            layers, floatArrayOf(100f, 100f, 100f),
+            booleanArrayOf(false, true, false),
+            voiceOnly = true,
+            layerSolo = booleanArrayOf(false, true, false))
+        assertArrayEquals(shortArrayOf(0, 0), out)
+        val mix = MixSettings()
+        mix.layerSolo[1] = true; mix.beatMute = true
+        val copy = MixSettings().apply { copyFrom(mix) }
+        assertTrue(copy.layerSolo[1] && copy.beatMute)
+    }
+
+    @Test fun testoImportatoAccentiMaiRotti() {
+        val testo = "città perché già"
+        assertEquals(testo,
+            Logic.decodeTextBytes(testo.toByteArray(Charsets.UTF_8)))
+        assertEquals(testo, Logic.decodeTextBytes(
+            byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
+                testo.toByteArray(Charsets.UTF_8)))
+        // Windows-1252 da editor vecchio: accenti veri, niente �.
+        assertEquals(testo, Logic.decodeTextBytes(testo.toByteArray(
+            java.nio.charset.Charset.forName("windows-1252"))))
+        assertEquals(testo, Logic.decodeTextBytes(
+            testo.toByteArray(Charsets.UTF_16)))
+    }
+
+    @Test fun takeSilenziosoRiconosciuto() {
+        // Il callback scarta il take a picco zero senza sovrascrivere
+        // la voce buona sotto il punch-in: qui la base resta intatta.
+        val base = shortArrayOf(9000, 9000, 9000, 9000)
+        assertEquals(0, Logic.takePeak(ShortArray(4800)))
+        assertTrue(Logic.takePeak(base) > 0)
     }
 }

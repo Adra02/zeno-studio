@@ -95,7 +95,7 @@ class ProjectStore(context: Context) {
             File(d, "lyrics.txt").readText(Charsets.UTF_8)
         }.getOrDefault("")
         val toWrite = Logic.lyricsToSave(p.lyrics, existing)
-        val tmp = File(d, "lyrics.txt.tmp")
+        val tmp = File(d, "lyrics.txt." + System.nanoTime() + ".tmp")
         tmp.writeText(toWrite, Charsets.UTF_8)
         if (!tmp.renameTo(File(d, "lyrics.txt"))) {
             tmp.copyTo(File(d, "lyrics.txt"), overwrite = true); tmp.delete()
@@ -109,13 +109,15 @@ class ProjectStore(context: Context) {
             meta.setProperty("layerVol$i", mix.layerVol[i].toString())
             meta.setProperty("layerMute$i", mix.layerMute[i].toString())
             meta.setProperty("layerLock$i", mix.layerLock[i].toString())
+            meta.setProperty("layerSolo$i", mix.layerSolo[i].toString())
         }
+        meta.setProperty("beatMute", mix.beatMute.toString())
         meta.setProperty("monitorOn", mix.monitorOn.toString())
         meta.setProperty("monitorVol", mix.monitorVol.toString())
         meta.setProperty("countIn", mix.countIn.toString())
         meta.setProperty("selectedLayer", mix.selectedLayer.toString())
         meta.setProperty("voiceCount", mix.voiceCount.toString())
-        val mtmp = File(d, "meta.properties.tmp")
+        val mtmp = File(d, "meta.properties." + System.nanoTime() + ".tmp")
         mtmp.outputStream().use { meta.store(it, "studio") }
         if (!mtmp.renameTo(File(d, "meta.properties"))) {
             mtmp.copyTo(File(d, "meta.properties"), overwrite = true); mtmp.delete()
@@ -123,11 +125,26 @@ class ProjectStore(context: Context) {
     }
 
     /** Autosave: accodato, il main thread non aspetta mai. */
-    fun saveAsync(p: StudioProject, mix: MixSettings) {
+    fun saveAsync(p: StudioProject, mix: MixSettings,
+                  onDone: ((Boolean, String?) -> Unit)? = null) {
         val snapshot = StudioProject(p.id, p.title, p.lyrics, p.beatName)
         val mixCopy = MixSettings().apply { copyFrom(mix) }
-        saveExecutor.execute { runCatching { save(snapshot, mixCopy) } }
+        saveExecutor.execute {
+            val result = runCatching { save(snapshot, mixCopy) }
+            onDone?.invoke(result.isSuccess,
+                result.exceptionOrNull()?.let { friendlyIo(it) })
+        }
     }
+
+    /** Spazio libero vero sul telefono, per errori chiari prima di partire. */
+    fun freeBytes(): Long = runCatching {
+        android.os.StatFs(context.filesDir.absolutePath).availableBytes
+    }.getOrDefault(Long.MAX_VALUE)
+
+    fun friendlyIo(e: Throwable): String =
+        if ((e.message ?: "").contains("No space", ignoreCase = true))
+            "Memoria del telefono piena: libera spazio e riprova"
+        else e.message ?: "errore di salvataggio" 
 
     fun loadMix(id: String, into: MixSettings) {
         into.copyFrom(MixSettings()) // default puliti: niente mix del progetto prima
@@ -140,7 +157,11 @@ class ProjectStore(context: Context) {
                 ?.toBooleanStrictOrNull() ?: into.layerMute[i]
             into.layerLock[i] = meta.getProperty("layerLock$i")
                 ?.toBooleanStrictOrNull() ?: into.layerLock[i]
+            into.layerSolo[i] = meta.getProperty("layerSolo$i")
+                ?.toBooleanStrictOrNull() ?: into.layerSolo[i]
         }
+        into.beatMute = meta.getProperty("beatMute")?.toBooleanStrictOrNull()
+            ?: into.beatMute
         into.monitorOn = meta.getProperty("monitorOn")?.toBooleanStrictOrNull()
             ?: into.monitorOn
         into.monitorVol = f("monitorVol", into.monitorVol)
@@ -157,11 +178,57 @@ class ProjectStore(context: Context) {
     }
 
     /** Eliminazione accodata dopo gli autosave pendenti, con tombstone. */
-    fun delete(id: String) {
+    fun delete(id: String, onDone: (() -> Unit)? = null) {
         deleted += id
         saveExecutor.execute {
             runCatching { File(base, id).deleteRecursively() }
+            onDone?.invoke()
         }
+    }
+
+    // --- Checkpoint take: se l'app muore registrando (chiamata, batteria,
+    // crash) il pezzo catturato fin qui si recupera alla riapertura. ---
+    private val checkpointExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "studio-checkpoint").apply { isDaemon = true }
+    }
+    private fun checkpointFiles(id: String, layer: Int): List<File> =
+        dir(id).listFiles { f ->
+            f.name.startsWith("layer$layer.cp") && f.name.endsWith(".wav")
+        }?.toList() ?: emptyList()
+
+    /** Scrittura checkpoint in coda seriale: clear dopo write, mai prima. */
+    fun checkpointAsync(id: String, layer: Int, start: Long,
+                        samples: ShortArray) {
+        if (samples.isEmpty() || id in deleted) return
+        checkpointExecutor.execute {
+            runCatching {
+                val dest = File(dir(id), "layer$layer.cp$start.wav")
+                Wav.writeMono(dest, samples)
+                checkpointFiles(id, layer)
+                    .filter { it.name != dest.name }.forEach { it.delete() }
+            }
+        }
+    }
+
+    fun clearCheckpointAsync(id: String, layer: Int) {
+        checkpointExecutor.execute {
+            runCatching { checkpointFiles(id, layer).forEach { it.delete() } }
+        }
+    }
+
+    /** Checkpoint da recuperare (start, campioni) o null. Solo IO. */
+    fun readCheckpoint(id: String, layer: Int): Pair<Long, ShortArray>? {
+        val file = checkpointFiles(id, layer)
+            .maxByOrNull { it.lastModified() } ?: return null
+        val start = file.name.removePrefix("layer$layer.cp")
+            .removeSuffix(".wav").toLongOrNull() ?: return null
+        val samples = runCatching { Wav.readMono(file) }
+            .getOrDefault(ShortArray(0))
+        return if (samples.isEmpty()) null else start to samples
+    }
+
+    fun clearCheckpoint(id: String, layer: Int) {
+        runCatching { checkpointFiles(id, layer).forEach { it.delete() } }
     }
 
     // --- Annulla take: backup del layer prima dell'ultimo take/elimina ---
@@ -220,21 +287,28 @@ class ProjectStore(context: Context) {
 
     /** Copia in streaming con tetto, atomica. Solo IO. */
     fun copyUriTo(uri: Uri, dest: File): Long {
+        require(freeBytes() > 16L * 1024 * 1024) {
+            "Memoria del telefono piena: libera spazio e riprova"
+        }
         dest.parentFile?.mkdirs()
         val tmp = File(dest.parentFile, dest.name + "." + System.nanoTime() + ".tmp")
         var total = 0L
         val input = context.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("File non leggibile")
-        input.use { ins ->
-            tmp.outputStream().buffered().use { out ->
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val r = ins.read(buf); if (r < 0) break
-                    total += r
-                    require(total <= MAX_BEAT_BYTES) { "File troppo grande" }
-                    out.write(buf, 0, r)
+        try {
+            input.use { ins ->
+                tmp.outputStream().buffered().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val r = ins.read(buf); if (r < 0) break
+                        total += r
+                        require(total <= MAX_BEAT_BYTES) { "File troppo grande" }
+                        out.write(buf, 0, r)
+                    }
                 }
             }
+        } catch (e: java.io.IOException) {
+            tmp.delete(); throw IllegalStateException(friendlyIo(e))
         }
         require(total > 0) { "File vuoto" }
         if (!tmp.renameTo(dest)) { tmp.copyTo(dest, overwrite = true); tmp.delete() }
@@ -253,7 +327,7 @@ class ProjectStore(context: Context) {
                 require(total <= MAX_TEXT_BYTES) { "Testo troppo grande" }
                 out.write(buf, 0, r)
             }
-            out.toString(Charsets.UTF_8.name()).trim('\uFEFF')
+            Logic.decodeTextBytes(out.toByteArray())
         }
     }
 
@@ -272,6 +346,7 @@ class ProjectStore(context: Context) {
         val p = create(subject?.takeIf { it.isNotBlank() }?.take(60) ?: "Importato")
         try {
             var found = false
+            var beatFound = false
             // Testo dichiarato da ZENO (EXTRA_TEXT o un file testo):
             // se alla fine non c'e', l'import deve FALLIRE a voce alta,
             // mai aprire un progetto col beat e il placeholder vuoto.
@@ -299,17 +374,26 @@ class ProjectStore(context: Context) {
                         if (p.lyrics.isNotBlank()) found = true
                     }
                     Logic.ImportKind.AUDIO -> {
-                        copyUriTo(uri, beatFile(p.id)); p.beatName = name; found = true
+                        // Il primo beat vince: un secondo audio condiviso
+                        // per sbaglio non deve sostituire il beat vero.
+                        if (!beatFound) {
+                            copyUriTo(uri, beatFile(p.id))
+                            p.beatName = name; found = true; beatFound = true
+                        }
                     }
                     Logic.ImportKind.UNKNOWN -> {
-                        if (p.lyrics.isBlank()) {
-                            // URI sconosciuto da ZENO: prova come testo,
-                            // ma solo se e' testo vero, non binario.
-                            val fromFile = runCatching { readTextUri(uri) }
-                                .getOrDefault("")
-                            if (Logic.looksLikeText(fromFile)) {
-                                p.lyrics = fromFile; found = true
-                            }
+                        // URI sconosciuto da ZENO (niente estensione/MIME):
+                        // se e' testo vero si unisce al testo, altrimenti
+                        // e' il beat. Mai scartarlo in silenzio solo
+                        // perche' EXTRA_TEXT e' gia' arrivato.
+                        val fromFile = runCatching { readTextUri(uri) }
+                            .getOrDefault("")
+                        if (Logic.looksLikeText(fromFile)) {
+                            p.lyrics = Logic.mergeLyrics(p.lyrics, fromFile)
+                            textExpected = true; found = true
+                        } else if (!beatFound) {
+                            copyUriTo(uri, beatFile(p.id))
+                            p.beatName = name; found = true; beatFound = true
                         }
                     }
                 }
@@ -369,7 +453,7 @@ class ProjectStore(context: Context) {
     fun importZip(uri: Uri): StudioProject {
         val p = create("Importato")
         try {
-            var foundText = false; var foundBeat = false
+            var foundText = false; var foundBeat = false; var textSeen = false
             val input = context.contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("Zip non leggibile")
             ZipInputStream(input).use { zip ->
@@ -380,6 +464,7 @@ class ProjectStore(context: Context) {
                     val name = entry.name.substringAfterLast('/').lowercase()
                     when {
                         !entry.isDirectory && name.endsWith(".txt") && !foundText -> {
+                            textSeen = true
                             val out = java.io.ByteArrayOutputStream()
                             val buf = ByteArray(32 * 1024); var total = 0
                             while (true) {
@@ -390,9 +475,14 @@ class ProjectStore(context: Context) {
                                 }
                                 out.write(buf, 0, r)
                             }
-                            p.lyrics = out.toString(Charsets.UTF_8.name())
-                            foundText = true
-                            p.title = Logic.deriveTitle(p.lyrics) ?: p.title
+                            val fromZip = Logic.decodeTextBytes(out.toByteArray())
+                            // Un .txt vuoto non chiude la ricerca: un
+                            // secondo .txt con il testo vero deve vincere.
+                            if (fromZip.isNotBlank()) {
+                                p.lyrics = Logic.mergeLyrics(p.lyrics, fromZip)
+                                foundText = true
+                                p.title = Logic.deriveTitle(p.lyrics) ?: p.title
+                            }
                         }
                         !entry.isDirectory && isAudioName(name) && !foundBeat -> {
                             val dest = beatFile(p.id)
@@ -429,6 +519,9 @@ class ProjectStore(context: Context) {
                 }
             }
             require(foundText || foundBeat) { "Nello zip non c'è testo né beat" }
+            require(!textSeen || foundText) {
+                "Nello zip il file testo è vuoto: riprova con Apri in Studio"
+            }
             save(p, MixSettings())
             return p
         } catch (e: Exception) {

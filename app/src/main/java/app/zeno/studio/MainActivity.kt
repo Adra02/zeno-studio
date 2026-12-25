@@ -150,13 +150,15 @@ fun sharedParts(intent: Intent): Triple<List<Uri>, String?, String?> {
             @Suppress("DEPRECATION")
             (intent.extras?.get(Intent.EXTRA_TEXT) as? CharSequence)?.toString()
         }.getOrNull(),
-        runCatching {
+    ).filter { !it.isNullOrBlank() }.maxByOrNull { it!!.length }
+        // ClipData solo ripiego: un'etichetta clip non deve mai
+        // vincere sul testo vero arrivato in EXTRA_TEXT.
+        ?: runCatching {
             val clip = intent.clipData
             (0 until (clip?.itemCount ?: 0)).firstNotNullOfOrNull {
-                clip?.getItemAt(it)?.text?.toString()
+                clip?.getItemAt(it)?.text?.toString()?.takeIf { t -> t.isNotBlank() }
             }
-        }.getOrNull(),
-    ).filter { !it.isNullOrBlank() }.maxByOrNull { it!!.length }
+        }.getOrNull()
     return Triple(uris, extraText,
         runCatching { intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString() }
             .getOrNull())
@@ -173,19 +175,46 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
     var openProject by remember { mutableStateOf<StudioProject?>(null) }
     var message by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
+    // Ogni apertura/import ricarica l'editor da zero: reimportare lo
+    // stesso progetto da ZENO aggiorna testo e beat a schermo, mai
+    // la copia vecchia rimasta in memoria.
+    var editorSession by remember { mutableStateOf(0) }
+    var updating by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf(-1) }
+    var lastZenoLaunch by remember { mutableStateOf(0L) }
     val importMutex = remember { Mutex() }
     val updater = remember { GitHubUpdateChecker(context) }
     var update by remember { mutableStateOf<StudioUpdateInfo?>(null) }
     LaunchedEffect(Unit) {
         while (true) {
-            updater.checkForUpdate { if (it != null) update = it }
+            updater.checkForUpdate(onResult = { if (it != null) update = it })
             kotlinx.coroutines.delay(11 * 60 * 1000L)
         }
     }
 
+    // Schermo spento, chiamata a tutto schermo, cambio app: il take
+    // si ferma e si salva subito, mai perso in background.
+    val activity = context as? ComponentActivity
+    androidx.compose.runtime.DisposableEffect(activity, engine) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP &&
+                engine.recording) {
+                engine.stopRecording(); engine.pause()
+                message = "Registrazione fermata in background: take salvato"
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+
     fun refresh() {
         appScope.launch(Dispatchers.IO) {
-            val list = store.list()
+            val list = runCatching { store.list() }.getOrElse {
+                withContext(Dispatchers.Main) {
+                    message = "Progetti non caricati: ${it.message}"
+                }
+                emptyList()
+            }
             withContext(Dispatchers.Main) { projects = list }
         }
     }
@@ -225,6 +254,7 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
                     // Si apre la copia col testo piu' completo tra quella
                     // importata e quella riletta da disco: mai placeholder
                     // se una delle due ha il testo vero.
+                    editorSession++
                     openProject = imported.apply {
                         lyrics = Logic.mergeLyrics(
                             reloaded?.lyrics.orEmpty(), imported.lyrics)
@@ -237,6 +267,9 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
 
     // Percorso principale: si sceglie DENTRO ZENO, mai dai file del telefono.
     fun chooseFromZeno() {
+        val now = System.currentTimeMillis()
+        if (now - lastZenoLaunch < 1500) return
+        lastZenoLaunch = now
         val intent = Intent("app.zeno.action.SCEGLI_PROGETTO_PER_STUDIO").apply {
             setPackage("app.sedici.rap")
             addCategory(Intent.CATEGORY_DEFAULT)
@@ -255,9 +288,27 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
             .clip(RoundedCornerShape(14.dp)).background(Panel).padding(12.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text("Aggiornamento ${info.versionName}", color = Color.White,
-                modifier = Modifier.weight(1f))
-            TextButton(onClick = { updater.downloadAndInstall(info) }) {
+            Text(
+                if (updating) {
+                    if (updateProgress in 0..100)
+                        "Scarico aggiornamento… $updateProgress%"
+                    else "Scarico aggiornamento…"
+                } else "Aggiornamento ${info.versionName}",
+                color = Color.White, modifier = Modifier.weight(1f))
+            TextButton(
+                enabled = !updating,
+                onClick = {
+                    updating = true; updateProgress = -1; message = ""
+                    updater.downloadAndInstall(info,
+                        onProgress = {
+                            updateProgress = it
+                            if (it >= 100) updating = false
+                        },
+                        onError = { error ->
+                            updating = false; updateProgress = -1
+                            message = error
+                        })
+                }) {
                 Text("Aggiorna", color = Blue, fontWeight = FontWeight.Bold)
             }
             TextButton(onClick = { updater.snooze(info.versionName); update = null }) {
@@ -269,23 +320,64 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
     if (current == null) {
         HomeScreen(
             projects = projects, message = message,
+            versionName = runCatching { updater.currentVersion().first }
+                .getOrDefault(""),
             onNew = {
                 if (!creating) {
                     creating = true
                     appScope.launch(Dispatchers.IO) {
-                        val p = store.create()
+                        val result = runCatching { store.create() }
                         withContext(Dispatchers.Main) {
-                            creating = false; refresh(); openProject = p
+                            creating = false
+                            result.onSuccess { p ->
+                                editorSession++; refresh(); openProject = p
+                            }.onFailure {
+                                message = "Progetto non creato: " +
+                                    store.friendlyIo(it)
+                            }
                         }
                     }
                 }
             },
             onChooseFromZeno = { chooseFromZeno() },
-            onOpen = { id -> openProject = projects.firstOrNull { it.id == id } },
-            onDelete = { id ->
+            onCheckUpdate = {
+                message = "Controllo aggiornamenti…"
+                updater.checkForUpdate(force = true, onResult = { info ->
+                    if (info != null) {
+                        update = info; message = ""
+                    } else {
+                        message = "Sei già aggiornato ✓"
+                    }
+                }, onError = { message = it })
+            },
+            onOpen = { id ->
+                editorSession++
+                openProject = projects.firstOrNull { it.id == id }
+            },
+            onRename = { id, newTitle ->
                 appScope.launch(Dispatchers.IO) {
-                    store.delete(id)
-                    withContext(Dispatchers.Main) { refresh() }
+                    val result = runCatching {
+                        val full = store.load(id)
+                            ?: throw IllegalStateException("Progetto non trovato")
+                        full.title = newTitle.trim().take(60)
+                            .ifBlank { full.title }
+                        val mix = MixSettings(); store.loadMix(id, mix)
+                        store.save(full, mix)
+                    }
+                    withContext(Dispatchers.Main) {
+                        message = if (result.isSuccess) "Rinominato ✓"
+                            else "Rinomina non riuscita: " +
+                                store.friendlyIo(result.exceptionOrNull()!!)
+                        refresh()
+                    }
+                }
+            },
+            onDelete = { id ->
+                // La lista si aggiorna a eliminazione finita, non prima.
+                store.delete(id) {
+                    appScope.launch(Dispatchers.Main) {
+                        message = "Progetto eliminato ✓"; refresh()
+                    }
                 }
             },
         )
@@ -299,7 +391,7 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             }
             Box(Modifier.weight(1f)) {
-                key(current.id) {
+                key(current.id, editorSession) {
                     EditorScreen(store, engine, current, appScope, onBack = {
                         engine.stopAll()
                         engine.activeProjectId = null
@@ -316,9 +408,13 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
 @Composable
 fun HomeScreen(
     projects: List<StudioProject>, message: String,
+    versionName: String = "",
     onNew: () -> Unit, onChooseFromZeno: () -> Unit,
+    onCheckUpdate: () -> Unit = {},
     onOpen: (String) -> Unit, onDelete: (String) -> Unit,
+    onRename: (String, String) -> Unit = { _, _ -> },
 ) {
+    var renameTarget by remember { mutableStateOf<StudioProject?>(null) }
     Column(Modifier.fillMaxSize().padding(20.dp)) {
         Spacer(Modifier.height(24.dp))
         Text("Zeno Baby Studio", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
@@ -345,6 +441,11 @@ fun HomeScreen(
         Spacer(Modifier.height(18.dp))
         Text("I tuoi progetti", color = Color.White, fontSize = 18.sp,
             fontWeight = FontWeight.SemiBold)
+        if (projects.isEmpty()) {
+            Text("Nessun progetto: scegli da ZENO o creane uno nuovo.",
+                color = Grey, fontSize = 14.sp,
+                modifier = Modifier.padding(top = 10.dp))
+        }
         LazyColumn(Modifier.weight(1f)) {
             items(projects, key = { it.id }) { p ->
                 var confirmDelete by remember(p.id) { mutableStateOf(false) }
@@ -362,6 +463,9 @@ fun HomeScreen(
                             color = Grey, fontSize = 13.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }
+                    TextButton(onClick = { renameTarget = p }) {
+                        Text("✎", color = Grey, fontSize = 17.sp)
+                    }
                     if (confirmDelete) {
                         TextButton(onClick = { confirmDelete = false }) {
                             Text("Annulla", color = Grey)
@@ -371,12 +475,48 @@ fun HomeScreen(
                         }
                     } else {
                         TextButton(onClick = { confirmDelete = true }) {
-                            Text("✕", color = Grey)
+                            Text("✕", color = Grey, fontSize = 16.sp)
                         }
                     }
                 }
             }
         }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(if (versionName.isNotBlank()) "Versione $versionName" else "",
+                color = Grey, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            TextButton(onClick = onCheckUpdate) {
+                Text("Controlla aggiornamenti", color = Blue, fontSize = 13.sp)
+            }
+        }
+    }
+    renameTarget?.let { target ->
+        var draft by remember(target.id) { mutableStateOf(target.title) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = Panel,
+            title = { Text("Rinomina progetto", color = Color.White) },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = draft, onValueChange = { draft = it },
+                    singleLine = true,
+                    colors = androidx.compose.material3
+                        .OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                        ))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRename(target.id, draft); renameTarget = null
+                }) { Text("Fatto", color = Blue, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("Annulla", color = Grey)
+                }
+            },
+        )
     }
 }
 

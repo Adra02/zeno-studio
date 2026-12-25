@@ -52,14 +52,19 @@ class GitHubUpdateChecker(context: Context) {
      * Interfaccia UI: asincrono, null se nessun aggiornamento, offline,
      * controllo troppo recente (throttle) o versione rimandata con "Dopo".
      */
-    fun checkForUpdate(onResult: (StudioUpdateInfo?) -> Unit) {
+    fun checkForUpdate(
+        force: Boolean = false,
+        onResult: (StudioUpdateInfo?) -> Unit,
+        onError: ((String) -> Unit)? = null,
+    ) {
         executor.execute {
+            var error: String? = null
             val info = try {
-                if (!shouldCheck(CheckReason.STARTUP)) {
+                if (!force && !shouldCheck(CheckReason.STARTUP)) {
                     null
                 } else {
                     check().also { lastRelease = it }
-                        ?.takeUnless { isSnoozed(it.version) }
+                        ?.takeUnless { !force && isSnoozed(it.version) }
                         ?.let {
                             StudioUpdateInfo(
                                 versionName = it.version,
@@ -68,24 +73,64 @@ class GitHubUpdateChecker(context: Context) {
                             )
                         }
                 }
-            } catch (_: Exception) { null }
+            } catch (e: Exception) {
+                // Controllo automatico: silenzio. Manuale: errore chiaro.
+                error = "Controllo aggiornamenti non riuscito: " +
+                    "controlla la connessione e riprova"
+                null
+            }
             // Callback sul thread principale: la UI aggiorna lo stato da li'.
-            android.os.Handler(android.os.Looper.getMainLooper()).post { onResult(info) }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (error != null && onError != null) onError(error)
+                else onResult(info)
+            }
         }
     }
 
     /** Interfaccia UI: scarica, verifica e apre l'installer (o le impostazioni permesso). */
-    fun downloadAndInstall(info: StudioUpdateInfo) {
+    fun downloadAndInstall(
+        info: StudioUpdateInfo,
+        onProgress: ((Int) -> Unit)? = null,
+        onError: ((String) -> Unit)? = null,
+    ) {
         // Doppio tocco su "Installa": un solo download/installer, mai due in coda.
         if (!installInFlight.compareAndSet(false, true)) return
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
         executor.execute {
             try {
                 val release = lastRelease?.takeIf { it.version == info.versionName }
                     ?: check().also { lastRelease = it }
-                    ?: return@execute
-                install(download(release))
-            } catch (_: Exception) {
-                // Silenzio: si riprova al prossimo controllo, come update.ts.
+                    ?: throw UpdateException("not_newer",
+                        "Nessun aggiornamento disponibile: sei già aggiornato")
+                val free = runCatching {
+                    android.os.StatFs(appContext.filesDir.absolutePath)
+                        .availableBytes
+                }.getOrDefault(Long.MAX_VALUE)
+                if (free < release.apkSize + 16L * 1024 * 1024) {
+                    throw UpdateException("no_space",
+                        "Memoria del telefono piena: libera spazio " +
+                            "per scaricare l'aggiornamento")
+                }
+                val apk = download(release) { percent ->
+                    main.post { onProgress?.invoke(percent) }
+                }
+                when (install(apk)) {
+                    InstallResult.NEEDS_PERMISSION -> main.post {
+                        onError?.invoke(
+                            "Consenti l'installazione da Zeno Baby Studio " +
+                                "nelle impostazioni aperte, poi tocca " +
+                                "di nuovo Aggiorna")
+                    }
+                    InstallResult.INSTALLER_OPENED -> main.post {
+                        onProgress?.invoke(100)
+                    }
+                }
+            } catch (e: Exception) {
+                // Mai silenzio dopo un tocco su Aggiorna: errore chiaro.
+                val text = (e as? UpdateException)?.message
+                    ?: "Aggiornamento non riuscito: controlla la " +
+                        "connessione e riprova"
+                main.post { onError?.invoke(text) }
             } finally {
                 installInFlight.set(false)
             }
@@ -418,7 +463,8 @@ class GitHubUpdateChecker(context: Context) {
         }
 
         /**
-         * Valida la risposta di /releases/latest: niente draft/prerelease,
+         * Valida la risposta di /releases/latest: niente draft (le
+     * release -prova di Studio sono ammesse),
          * tag semver stabile, asset esattamente studio.apk di questo repo
          * (studio.apk.sha256 opzionale). Altro = null, in silenzio.
          */

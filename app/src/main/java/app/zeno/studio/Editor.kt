@@ -9,11 +9,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,6 +58,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,12 +85,12 @@ private val Red = Color(0xFFE5484D)
 private val Grey = Color(0xFF9A9AA0)
 private val Lime = Color(0xFFB7F04A)
 
-// Voci numerate: doppie/sporche le fa Alessandro su Voce 2, Voce 3...
+// Voci numerate: Voce 1, Voce 2, poi quelle aggiunte da Alessandro.
 
 /**
  * Editor semplice tipo Voloco nel posizionamento: barra Lyrics/Wave in
  * alto, lane al centro, record rosso tondo in basso. Niente cerchi
- * plugin, niente effetti: solo layer, volumi, mute, monitor pulito.
+ * effetti: solo layer, volumi, mute, solo, monitor pulito.
  * Lavoro pesante sempre su IO/Default via [appScope] (sopravvive
  * all'uscita dalla schermata: un take non si perde andando indietro).
  */
@@ -111,6 +118,8 @@ fun EditorScreen(
     var exportTemp by remember { mutableStateOf<File?>(null) }
     var exportProgress by remember { mutableFloatStateOf(-1f) }
     var pendingBack by remember { mutableStateOf(false) }
+    var beatError by remember { mutableStateOf("") }
+    var leaving by remember { mutableStateOf(false) }
     // Specchi UI delle impostazioni mix (engine.mix è la fonte audio)
     var beatVol by remember { mutableFloatStateOf(100f) }
     var layerVol by remember { mutableFloatStateOf(100f) }
@@ -140,17 +149,49 @@ fun EditorScreen(
         // Snapshot subito: tra 500 ms l'editor potrebbe essere un altro
         // progetto, il mix salvato deve restare quello di questo.
         val mixSnapshot = MixSettings().apply { copyFrom(engine.mix) }
+        val projectSnapshot = StudioProject(
+            project.id, project.title, project.lyrics, project.beatName)
         saveJob?.cancel()
         saveJob = appScope.launch {
             delay(500)
-            store.saveAsync(project, mixSnapshot)
+            store.saveAsync(projectSnapshot, mixSnapshot) { ok, error ->
+                if (!ok && alive) appScope.launch(Dispatchers.Main) {
+                    message = "Salvataggio non riuscito: $error"
+                }
+            }
         }
     }
     fun saveNowAsync() {
         if (!loaded) return
-        saveJob?.cancel(); syncProject(); store.saveAsync(project, engine.mix)
+        saveJob?.cancel(); syncProject()
+        store.saveAsync(project, engine.mix) { ok, error ->
+            if (!ok && alive) appScope.launch(Dispatchers.Main) {
+                message = "Salvataggio non riuscito: $error"
+            }
+        }
+    }
+    // Indietro vero: prima il salvataggio finisce (stessa coda degli
+    // autosave), poi si esce. Se fallisce resti qui con l'errore chiaro.
+    fun finishBack() {
+        if (leaving) return
+        leaving = true; busy = "Salvo…"
+        saveJob?.cancel(); syncProject()
+        val snapshot = StudioProject(
+            project.id, project.title, project.lyrics, project.beatName)
+        val mixSnapshot = MixSettings().apply { copyFrom(engine.mix) }
+        store.saveAsync(snapshot, mixSnapshot) { ok, error ->
+            appScope.launch(Dispatchers.Main) {
+                if (ok) {
+                    onBack()
+                } else {
+                    leaving = false; busy = ""
+                    message = "Non esco: salvataggio non riuscito: $error"
+                }
+            }
+        }
     }
     fun requestBack() {
+        if (leaving) return
         if (!loaded && !engine.recording) {
             // Uscita durante il caricamento: niente salvataggio, il testo
             // su disco resta intatto.
@@ -161,7 +202,7 @@ fun EditorScreen(
             busy = "Salvo il take…"
             engine.stopRecording()
         } else {
-            saveNowAsync(); engine.pause(); onBack()
+            engine.pause(); finishBack()
         }
     }
     BackHandler { requestBack() }
@@ -172,6 +213,7 @@ fun EditorScreen(
         engine.activeProjectId = project.id
         val error = withContext(Dispatchers.IO) {
             var err = ""
+            var recovered = false
             val full = runCatching { store.load(project.id) }.getOrNull()
             if (full == null) {
                 err = "Progetto non trovato"
@@ -206,9 +248,29 @@ fun EditorScreen(
                 val peaksLocal = arrayOfNulls<List<Float>>(Logic.LAYERS)
                 for (i in 0 until Logic.LAYERS) {
                     val f = store.layerFile(project.id, i)
-                    val data = if (f.isFile) runCatching { Wav.readMono(f) }
+                    var data = if (f.isFile) runCatching { Wav.readMono(f) }
                         .getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
                         else null
+                    if (f.isFile && f.length() > 44 && data == null) {
+                        err = "${Logic.voiceName(i)} non leggibile: " +
+                            "file voce rovinato"
+                    }
+                    // Take recuperato: l'app era morta registrando
+                    // (chiamata/crash), il checkpoint torna al suo punto.
+                    val checkpoint = runCatching {
+                        store.readCheckpoint(project.id, i)
+                    }.getOrNull()
+                    if (checkpoint != null) {
+                        val merged = Logic.mergeTake(
+                            data, checkpoint.first, checkpoint.second)
+                        runCatching {
+                            Wav.writeMono(f, merged)
+                            store.clearCheckpoint(project.id, i)
+                            data = merged; recovered = true
+                        }.onFailure {
+                            err = "Take recuperato non salvato: ${it.message}"
+                        }
+                    }
                     layersLocal[i] = data
                     peaksLocal[i] = data?.let {
                         Logic.peaksOverTotal(it, 120, maxOf(
@@ -230,6 +292,9 @@ fun EditorScreen(
                     }
                 }
             }
+            if (recovered && err.isBlank()) {
+                err = "Take recuperato dopo la chiusura ✓ È al suo punto"
+            }
             err
         }
         if (engine.activeProjectId != project.id) return@LaunchedEffect
@@ -244,6 +309,7 @@ fun EditorScreen(
         monitorOn = engine.mix.monitorOn
         countIn = engine.mix.countIn
         hasUndo = withContext(Dispatchers.IO) { store.hasUndo(project.id, selectedLayer) }
+        beatError = if (error.startsWith("Beat non leggibile")) error else ""
         if (error.isNotBlank()) message = error
         dataTick++; loaded = true; busy = ""
         // Testo in memoria ma non (ancora) su disco: si risalva subito,
@@ -252,8 +318,8 @@ fun EditorScreen(
     }
 
     val activity = context as? android.app.Activity
-    LaunchedEffect(engine.recording, tick) {
-        if (engine.recording) {
+    LaunchedEffect(engine.recording, engine.playing, tick) {
+        if (engine.recording || engine.playing) {
             activity?.window?.addFlags(
                 android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
@@ -286,15 +352,24 @@ fun EditorScreen(
             appScope.launch(Dispatchers.IO) {
                 var failure: String? = null
                 var silentTake = false
+                var cancelled = false
+                var takeSaved = false
                 try {
                     if (samples.isEmpty()) {
-                        failure = engine.lastError.ifBlank {
-                            "Nessuna voce registrata: controlla il microfono e riprova"
+                        if (engine.lastError.isBlank()) {
+                            // Fermato durante il conto: annullato da te,
+                            // non un errore microfono.
+                            cancelled = true
+                        } else {
+                            failure = engine.lastError
                         }
                     } else if (layer !in 0 until Logic.LAYERS) {
                         failure = "Voce non valida: take non salvato"
+                    } else if (Logic.takePeak(samples) == 0) {
+                        // Silenzio totale: NON sovrascrivere la voce
+                        // buona che c'era sotto il punch-in.
+                        silentTake = true
                     } else {
-                        silentTake = Logic.takePeak(samples) == 0
                         // Base dal file se il motore è già passato a un
                         // altro progetto: il take va nel suo progetto vero.
                         val stillActive = engine.activeProjectId == project.id
@@ -308,13 +383,12 @@ fun EditorScreen(
                         val merged = Logic.mergeTake(base, start, samples)
                         val layerFile = store.layerFile(project.id, layer)
                         Wav.writeMono(layerFile, merged)
-                        val saved = Wav.readMono(layerFile)
-                        check(saved.size == merged.size) {
+                        // Verifica leggera: lunghezza file esatta, niente
+                        // rilettura intera del layer a ogni take.
+                        check(layerFile.length() == 44L + merged.size * 2L) {
                             "file voce incompleto"
                         }
-                        check(silentTake || Logic.takePeak(saved) > 0) {
-                            "file voce silenzioso"
-                        }
+                        takeSaved = true
                         if (engine.activeProjectId == project.id) {
                             engine.layers[layer] = merged
                             engine.layerPeaks[layer] = engine.layerPeaksFor(layer)
@@ -323,26 +397,41 @@ fun EditorScreen(
                 } catch (e: Exception) {
                     failure = e.message
                 }
+                // Checkpoint consumato in ogni esito: mai resurrezioni.
+                store.clearCheckpointAsync(project.id, layer)
                 withContext(Dispatchers.Main) {
                     savingTake = false
                     engine.takeSaving = false
                     if (failure != null) {
                         message = "Take non salvato: $failure"
+                    } else if (cancelled) {
+                        message = "Registrazione annullata"
                     } else if (silentTake) {
-                        message = "Take salvato ma microfono silenzioso: " +
-                            "controlla permesso microfono e cuffie senza microfono"
-                    } else if (samples.isNotEmpty()) {
-                        message = "Take salvato ✓ Muovi la timeline e continua da dove vuoi"
+                        message = "Microfono silenzioso: take scartato, " +
+                            "la voce di prima è intatta. Controlla permesso " +
+                            "e che le cuffie non rubino il microfono"
+                    } else if (takeSaved) {
+                        message = engine.lastError.ifBlank {
+                            "Take salvato ✓ Muovi la timeline e continua da dove vuoi"
+                        }
                     }
-                    if (layer == selectedLayer) {
-                        hasUndo = samples.isNotEmpty() && failure == null
+                    if (layer == selectedLayer && takeSaved) {
+                        hasUndo = true
                     }
                     dataTick++; tick = System.currentTimeMillis()
                     if (busy == "Salvo il take…") busy = ""
                     if (pendingBack) {
-                        pendingBack = false; saveNowAsync(); onBack()
+                        pendingBack = false; finishBack()
                     }
                 }
+            }
+        }
+        engine.onCheckpoint = { layer, start, samples ->
+            store.checkpointAsync(project.id, layer, start, samples)
+        }
+        engine.onError = { error ->
+            appScope.launch(Dispatchers.Main) {
+                if (alive) message = error
             }
         }
         engine.onPlaybackEnded = { tick = System.currentTimeMillis() }
@@ -352,8 +441,10 @@ fun EditorScreen(
             // completa comunque); si stacca solo da fermo.
             if (!engine.recording && !engine.takeSaving) {
                 engine.onRecordingStopped = null
+                engine.onCheckpoint = null
             }
             engine.onPlaybackEnded = null
+            engine.onError = null
         }
     }
 
@@ -375,6 +466,7 @@ fun EditorScreen(
                         if (!tmpBeat.renameTo(dest)) {
                             tmpBeat.copyTo(dest, overwrite = true); tmpBeat.delete()
                         }
+                        store.beatCacheFile(project.id).delete()
                         if (engine.activeProjectId == project.id) {
                             engine.beat = decoded
                             // Nuova durata totale: i pezzi voce restano
@@ -388,7 +480,8 @@ fun EditorScreen(
                 }
             }.onSuccess { name ->
                 if (alive && engine.activeProjectId == project.id) {
-                    beatName = name; dataTick++; message = ""; autosave()
+                    beatName = name; beatError = ""; dataTick++
+                    message = "Beat pronto ✓"; autosave()
                 }
             }.onFailure {
                 if (alive) message = "Beat non importato: ${it.message}"
@@ -401,7 +494,10 @@ fun EditorScreen(
         if (uri != null) appScope.launch {
             runCatching { withContext(Dispatchers.IO) { store.readTextUri(uri) } }
                 .onSuccess {
-                    if (alive && engine.activeProjectId == project.id) {
+                    if (it.isBlank()) {
+                        if (alive) message =
+                            "Testo vuoto: non importato, quello di prima resta"
+                    } else if (alive && engine.activeProjectId == project.id) {
                         lyrics = it
                         if (title == "Nuova traccia" || title == "Importato") {
                             title = Logic.deriveTitle(it) ?: title
@@ -427,12 +523,21 @@ fun EditorScreen(
     fun export(mp3: Boolean, voiceOnly: Boolean) {
         showExport = false
         if (exportRunning || engine.recording || savingTake) return
+        val anySolo = engine.mix.layerSolo.any { it }
         if (voiceOnly && engine.layers.indices.none {
-                engine.layers[it] != null && !engine.mix.layerMute[it]
+                engine.layers[it] != null && !engine.mix.layerMute[it] &&
+                    (!anySolo || engine.mix.layerSolo[it])
             }) {
-            message = "Niente voce da esportare: registra o togli il mute"
+            message = "Niente voce da esportare: registra, togli mute o solo"
             return
         }
+        val needed = if (mp3) engine.totalFrames / Logic.SAMPLE_RATE * 24_000
+            else engine.totalFrames * 4
+        if (store.freeBytes() < needed + 16L * 1024 * 1024) {
+            message = "Memoria del telefono piena: libera spazio per esportare"
+            return
+        }
+        exportTemp?.delete(); exportTemp = null
         exportRunning = true
         appScope.launch {
             busy = if (mp3) "Preparo MP3…" else "Preparo WAV…"
@@ -486,7 +591,14 @@ fun EditorScreen(
         }
     }
     fun toggleRecord() {
-        if (!loaded || busy.isNotBlank() || savingTake) return
+        if (leaving) return
+        if (!loaded) { message = "Carico il progetto, un attimo"; return }
+        if (savingTake || engine.takeSaving) {
+            message = "Salvo il take precedente, un attimo"; return
+        }
+        if (busy.isNotBlank() && !engine.recording) {
+            message = busy; return
+        }
         if (engine.recording) { engine.stopRecording(); return }
         // Ricontrollato ogni volta: permesso dato dalle impostazioni ok.
         micGranted = ContextCompat.checkSelfPermission(
@@ -502,7 +614,9 @@ fun EditorScreen(
             return
         }
         if (beatName.isNotBlank() && engine.beat == null) {
-            message = "Beat ancora in caricamento, un attimo e registra"
+            message = beatError.ifBlank {
+                "Beat non disponibile: reimportalo col pulsante Beat"
+            }
             return
         }
         engine.mix.selectedLayer = selectedLayer
@@ -512,8 +626,13 @@ fun EditorScreen(
         if (!started) {
             message = engine.lastError.ifBlank { "Microfono non disponibile" }
         } else {
-            message = if (monitorOn && !engine.wiredHeadphones())
-                "Monitor spento: metti cuffie cablate" else ""
+            message = when {
+                beatName.isBlank() ->
+                    "Nessun beat: registro solo la voce"
+                monitorOn && !engine.wiredHeadphones() ->
+                    "Monitor spento: metti cuffie cablate"
+                else -> ""
+            }
             tick = System.currentTimeMillis()
         }
     }
@@ -567,7 +686,8 @@ fun EditorScreen(
 
     // Tocchi un pezzo registrato: chiede di eliminare SOLO quello.
     // Tocchi fuori dai pezzi: ti sposti lì come sempre.
-    fun tapVoiceLane(layer: Int, fraction: Float) {
+    fun tapVoiceLane(layer: Int, fraction: Float,
+                     segments: List<Logic.Segment> = emptyList()) {
         if (engine.recording || savingTake || !loaded) return
         if (engine.mix.layerLock.getOrElse(layer) { false }) {
             message = "${Logic.voiceName(layer)} bloccata 🔒 Sbloccala per toccarla"
@@ -576,10 +696,7 @@ fun EditorScreen(
         selectLayer(layer)
         val dur = engine.durationMs()
         val frame = (fraction * dur * Logic.SAMPLE_RATE / 1000).toLong()
-        val data = engine.layers[layer]
-        val segment = data?.let {
-            Logic.segmentAt(Logic.findSegments(it), frame)
-        }
+        val segment = Logic.segmentAt(segments, frame)
         if (segment != null) {
             pendingDeleteSegment = Triple(layer, segment.start, segment.end)
         } else {
@@ -613,6 +730,7 @@ fun EditorScreen(
             } catch (e: Exception) {
                 failure = e.message; previous
             }
+            store.clearCheckpointAsync(project.id, layer)
             withContext(Dispatchers.Main) {
                 if (engine.activeProjectId == project.id) {
                     engine.layers[layer] = updated
@@ -651,27 +769,36 @@ fun EditorScreen(
     @Suppress("UNUSED_EXPRESSION") tick
     @Suppress("UNUSED_EXPRESSION") dataTick
     val countLeft = engine.countInLeft()
-    Box(Modifier.fillMaxSize().background(Bg)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Bg)) {
+        // Orizzontale/schermo basso: via pannello volumi e riga tecnica,
+        // la barra record resta sempre visibile e raggiungibile.
+        val compact = maxHeight < 520.dp
         Column(Modifier.fillMaxSize()) {
             // Barra alta: indietro, Lyrics|Wave, Beat/Testo
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("‹", color = Color.White, fontSize = 30.sp,
-                    modifier = Modifier.clickable { requestBack() }.padding(end = 10.dp))
+                    modifier = Modifier
+                        .semantics {
+                            contentDescription = "Indietro"; role = Role.Button
+                        }
+                        .clickable { requestBack() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp))
                 Row(Modifier.clip(RoundedCornerShape(50)).background(Panel2)) {
                     listOf(0 to "Testo", 1 to "Timeline").forEach { (v, label) ->
                         Text(label, color = if (tab == v) Color.White else Grey,
                             fontSize = 14.sp,
                             modifier = Modifier.clip(RoundedCornerShape(50))
                                 .background(if (tab == v) Blue else Color.Transparent)
-                                .clickable { if (!engine.recording) tab = v }
-                                .padding(horizontal = 14.dp, vertical = 7.dp))
+                                .clickable { tab = v }
+                                .padding(horizontal = 16.dp, vertical = 11.dp))
                     }
                 }
                 Spacer(Modifier.weight(1f))
                 SmallBtn("Beat") {
                     if (!engine.recording && loaded) runCatching {
-                        beatLauncher.launch(arrayOf("audio/*"))
+                        beatLauncher.launch(
+                            arrayOf("audio/*", "application/octet-stream"))
                     }.onFailure { message = "Nessuna app per scegliere il beat" }
                 }
                 Spacer(Modifier.width(6.dp))
@@ -689,13 +816,16 @@ fun EditorScreen(
             Text(
                 "${fmtMs(posMs)} / ${fmtMs(durMs)}" +
                     (if (beatName.isNotBlank()) " · $beatName" else "") +
-                    if (engine.recording) " · ● REC ${Logic.voiceName(selectedLayer)}" else "",
+                    if (engine.recording)
+                        " · ● REC ${Logic.voiceName(engine.recordingLayer.coerceAtLeast(0))}"
+                    else "",
                 color = if (engine.recording) Red else Grey, fontSize = 13.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
             )
             // Layer sempre visibili: il record va su quello scelto
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (i in 0 until voiceCount) {
                     Text(Logic.voiceName(i) +
@@ -706,7 +836,7 @@ fun EditorScreen(
                         modifier = Modifier.clip(RoundedCornerShape(50))
                             .background(if (selectedLayer == i) Lime else Panel2)
                             .clickable { if (!engine.recording) selectLayer(i) }
-                            .padding(horizontal = 14.dp, vertical = 7.dp))
+                            .padding(horizontal = 16.dp, vertical = 11.dp))
                 }
                 if (voiceCount < Logic.LAYERS) {
                     Text("+ Aggiungi voce", color = Lime, fontSize = 13.sp,
@@ -719,7 +849,39 @@ fun EditorScreen(
                                     engine.mix.voiceCount = voiceCount
                                     selectLayer(voiceCount - 1)
                                 }
-                            }.padding(horizontal = 14.dp, vertical = 7.dp))
+                            }.padding(horizontal = 16.dp, vertical = 11.dp))
+                }
+                if (voiceCount > Logic.DEFAULT_VOICES) {
+                    Text("− Voce vuota", color = Grey, fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(RoundedCornerShape(50))
+                            .background(Panel2)
+                            .clickable {
+                                if (!engine.recording && loaded) {
+                                    val last = voiceCount - 1
+                                    when {
+                                        engine.layers[last] != null ->
+                                            message = "${Logic.voiceName(last)} " +
+                                                "ha una registrazione: non la tolgo"
+                                        engine.mix.layerLock.getOrElse(last) { false } ->
+                                            message = "${Logic.voiceName(last)} bloccata 🔒"
+                                        else -> {
+                                            voiceCount--
+                                            engine.mix.voiceCount = voiceCount
+                                            engine.mix.layerSolo[last] = false
+                                            engine.mix.layerMute[last] = false
+                                            if (selectedLayer >= voiceCount) {
+                                                selectedLayer = voiceCount - 1
+                                                engine.mix.selectedLayer = selectedLayer
+                                                layerVol =
+                                                    engine.mix.layerVol[selectedLayer]
+                                            }
+                                            dataTick++; autosave()
+                                            message = "Voce vuota tolta ✓"
+                                        }
+                                    }
+                                }
+                            }.padding(horizontal = 16.dp, vertical = 11.dp))
                 }
             }
             // Waveform della voce scelta SEMPRE visibile: in diretta
@@ -786,24 +948,32 @@ fun EditorScreen(
                     val winTo = ((windowStart + spanFrac) * totalFramesTl).toLong()
                     for (layer in 0 until voiceCount) {
                         val layerData = engine.layers[layer]
-                        LaneRow(
-                            name = Logic.voiceName(layer),
-                            peaks = Logic.displayPeaks(layerData?.let {
+                        // In cache: niente scan dell'intero layer a ogni
+                        // ricomposizione (tick, slider, zoom) = niente lag.
+                        val laneSegments = remember(layerData) {
+                            layerData?.let { Logic.findSegments(it) }
+                                ?: emptyList()
+                        }
+                        val lanePeaks = remember(layerData, winFrom, winTo) {
+                            Logic.displayPeaks(layerData?.let {
                                 Logic.peaksWindow(it, 160, totalFramesTl,
                                     winFrom, winTo, stereo = false)
-                            } ?: emptyList()),
+                            } ?: emptyList())
+                        }
+                        LaneRow(
+                            name = Logic.voiceName(layer),
+                            peaks = lanePeaks,
                             selected = selectedLayer == layer,
                             muted = engine.mix.layerMute[layer],
+                            solo = engine.mix.layerSolo.getOrElse(layer) { false },
                             locked = engine.mix.layerLock.getOrElse(layer) { false },
                             progress = progress,
                             windowStart = windowStart, windowSpan = spanFrac,
                             durationMs = durMs,
-                            segments = layerData?.let {
-                                Logic.findSegments(it)
-                            } ?: emptyList(),
+                            segments = laneSegments,
                             onSelect = { if (!engine.recording) selectLayer(layer) },
                             onTap = { tapVoiceLane(layer,
-                                windowStart + it * spanFrac) },
+                                windowStart + it * spanFrac, laneSegments) },
                             onSeek = { if (!engine.recording) {
                                 engine.seekMs(((windowStart + it * spanFrac) * durMs).toLong())
                                 tick = System.currentTimeMillis() } },
@@ -817,15 +987,26 @@ fun EditorScreen(
                                 }
                             },
                             onLock = { toggleLayerLock(layer) },
+                            onSolo = {
+                                // Solo = ascolto, non modifica: anche
+                                // su voce bloccata, in sicurezza.
+                                engine.mix.layerSolo[layer] =
+                                    !engine.mix.layerSolo[layer]
+                                dataTick++; autosave()
+                            },
                         )
+                    }
+                    val beatPeaks = remember(engine.beat, winFrom, winTo) {
+                        engine.beat?.let {
+                            Logic.peaksWindow(it.samples, 160, totalFramesTl,
+                                winFrom, winTo, stereo = true)
+                        } ?: emptyList()
                     }
                     LaneRow(
                         name = "Beat" + if (beatName.isNotBlank()) " · $beatName" else "",
-                        peaks = engine.beat?.let {
-                            Logic.peaksWindow(it.samples, 160, totalFramesTl,
-                                winFrom, winTo, stereo = true)
-                        } ?: emptyList(),
-                        selected = false, muted = false, isBeat = true,
+                        peaks = beatPeaks,
+                        selected = false, muted = engine.mix.beatMute,
+                        isBeat = true,
                         progress = progress,
                         windowStart = windowStart, windowSpan = spanFrac,
                         durationMs = durMs,
@@ -834,12 +1015,19 @@ fun EditorScreen(
                             engine.seekMs(((windowStart + it * spanFrac) * durMs).toLong())
                             tick = System.currentTimeMillis() } },
                         onZoom = { factor, focus -> applyZoom(factor, focus) },
-                        onMute = {},
+                        onMute = {
+                            engine.mix.beatMute = !engine.mix.beatMute
+                            dataTick++; autosave()
+                        },
                     )
                     Row(Modifier.padding(vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SmallBtn("Elimina take") {
-                            if (engine.mix.layerLock.getOrElse(selectedLayer) { false }) {
+                            if (engine.layers[selectedLayer] == null &&
+                                !engine.recording) {
+                                message = "${Logic.voiceName(selectedLayer)} " +
+                                    "è vuota: niente da eliminare"
+                            } else if (engine.mix.layerLock.getOrElse(selectedLayer) { false }) {
                                 message = "${Logic.voiceName(selectedLayer)} bloccata 🔒"
                             } else if (!engine.recording && !savingTake && busy.isBlank() &&
                                 engine.layers[selectedLayer] != null) {
@@ -847,15 +1035,26 @@ fun EditorScreen(
                                 val previous = engine.layers[layer]
                                 busy = "Elimino…"
                                 appScope.launch(Dispatchers.IO) {
-                                    runCatching {
+                                    val result = runCatching {
                                         store.stashUndo(project.id, layer, previous)
-                                        store.layerFile(project.id, layer).delete()
+                                        check(store.layerFile(project.id, layer)
+                                            .delete() ||
+                                            !store.layerFile(project.id, layer).exists()) {
+                                            "file voce non eliminato"
+                                        }
+                                        store.clearCheckpointAsync(project.id, layer)
                                     }
                                     withContext(Dispatchers.Main) {
-                                        if (engine.activeProjectId == project.id) {
+                                        if (result.isSuccess &&
+                                            engine.activeProjectId == project.id) {
                                             engine.layers[layer] = null
                                             engine.layerPeaks[layer] = null
                                             hasUndo = true; dataTick++
+                                            message = "Take eliminato ✓ " +
+                                                "Annulla take lo ripristina"
+                                        } else if (result.isFailure) {
+                                            message = "Take non eliminato: " +
+                                                "${result.exceptionOrNull()?.message}"
                                         }
                                         busy = ""
                                     }
@@ -869,15 +1068,20 @@ fun EditorScreen(
                                 val layer = selectedLayer
                                 busy = "Annullo…"
                                 appScope.launch(Dispatchers.IO) {
-                                    val restored = runCatching {
+                                    val result = runCatching {
                                         store.applyUndo(project.id, layer)
-                                    }.getOrNull()
+                                    }
                                     withContext(Dispatchers.Main) {
-                                        if (engine.activeProjectId == project.id) {
-                                            engine.layers[layer] = restored
+                                        if (result.isSuccess &&
+                                            engine.activeProjectId == project.id) {
+                                            engine.layers[layer] = result.getOrNull()
                                             engine.layerPeaks[layer] =
                                                 engine.layerPeaksFor(layer)
                                             hasUndo = false; dataTick++
+                                            message = "Take ripristinato ✓"
+                                        } else if (result.isFailure) {
+                                            message = "Annulla non riuscito: " +
+                                                "${result.exceptionOrNull()?.message}"
                                         }
                                         busy = ""
                                     }
@@ -889,12 +1093,14 @@ fun EditorScreen(
             }
 
             // Mix: solo volumi. Beat, layer scelto, monitor pulito.
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+            if (!compact) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                 .clip(RoundedCornerShape(14.dp)).background(Panel).padding(12.dp)) {
                 MixSlider("Volume beat", beatVol) {
                     beatVol = it; engine.mix.beatVol = it; autosave()
                 }
-                MixSlider("Volume ${Logic.voiceName(selectedLayer)}", layerVol) {
+                MixSlider("Volume ${Logic.voiceName(selectedLayer)}" +
+                    if (engine.mix.layerLock.getOrElse(selectedLayer) { false })
+                        " 🔒" else "", layerVol) {
                     if (!engine.mix.layerLock.getOrElse(selectedLayer) { false }) {
                         layerVol = it; engine.mix.layerVol[selectedLayer] = it; autosave()
                     }
@@ -922,7 +1128,7 @@ fun EditorScreen(
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             val lat = remember(dataTick, engine.recording) { engine.latencyInfo() }
-            Text(
+            if (!compact) Text(
                 "Monitor voce pulita, latenza stimata ~${lat.estimatedMonitorMs.toInt()} ms" +
                     " · cuffie cablate: ${if (lat.wiredHeadphones) "sì" else "no"}" +
                     " · underrun ${lat.underruns}",
@@ -940,10 +1146,20 @@ fun EditorScreen(
                     Text("🎧", fontSize = 20.sp,
                         modifier = Modifier.clip(CircleShape)
                             .background(if (monitorOn) Blue else Panel2)
+                            .semantics {
+                                contentDescription =
+                                    if (monitorOn) "Monitor voce acceso"
+                                    else "Monitor voce spento"
+                                role = Role.Button
+                            }
                             .clickable {
                                 monitorOn = !monitorOn
                                 engine.mix.monitorOn = monitorOn; autosave()
-                            }.padding(10.dp))
+                                if (monitorOn && !engine.wiredHeadphones()) {
+                                    message = "Monitor pronto: metti cuffie " +
+                                        "cablate per sentirti"
+                                }
+                            }.padding(14.dp))
                     Text(if (monitorOn) "Voce ON" else "Voce OFF", color = Grey, fontSize = 10.sp)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -951,17 +1167,29 @@ fun EditorScreen(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.clip(CircleShape)
                             .background(if (countIn) Blue else Panel2)
+                            .semantics {
+                                contentDescription =
+                                    if (countIn) "Conto iniziale acceso"
+                                    else "Conto iniziale spento"
+                                role = Role.Button
+                            }
                             .clickable {
                                 if (!engine.recording) {
                                     countIn = !countIn
                                     engine.mix.countIn = countIn; autosave()
                                 }
-                            }.padding(horizontal = 10.dp, vertical = 12.dp))
+                            }.padding(horizontal = 14.dp, vertical = 15.dp))
                     Text("Conto", color = Grey, fontSize = 10.sp)
                 }
                 Box(
-                    Modifier.size(68.dp).clip(CircleShape).background(Red)
+                    Modifier.size(72.dp).clip(CircleShape).background(Red)
                         .border(3.dp, Color.White, CircleShape)
+                        .semantics {
+                            contentDescription =
+                                if (engine.recording) "Ferma registrazione"
+                                else "Registra"
+                            role = Role.Button
+                        }
                         .clickable { toggleRecord() },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -971,24 +1199,52 @@ fun EditorScreen(
                 Text(if (engine.playing && !engine.recording) "❚❚" else "▶",
                     color = Color.White, fontSize = 24.sp,
                     modifier = Modifier.clip(CircleShape).background(Panel2)
+                        .semantics {
+                            contentDescription =
+                                if (engine.playing && !engine.recording) "Pausa"
+                                else "Play"
+                            role = Role.Button
+                        }
                         .clickable {
-                            if (!loaded || engine.recording) return@clickable
-                            if (engine.playing) engine.pause()
-                            else if (engine.totalFrames > 0) engine.play()
-                            else message = "Metti un beat o registra prima"
+                            when {
+                                leaving -> Unit
+                                !loaded ->
+                                    message = "Carico il progetto, un attimo"
+                                engine.recording ->
+                                    message = "Stai registrando: ferma prima"
+                                savingTake || engine.takeSaving ->
+                                    message = "Salvo il take, un attimo"
+                                engine.playing -> engine.pause()
+                                engine.totalFrames > 0 -> engine.play()
+                                else ->
+                                    message = "Metti un beat o registra prima"
+                            }
                             tick = System.currentTimeMillis()
-                        }.padding(horizontal = 16.dp, vertical = 10.dp))
+                        }.padding(horizontal = 20.dp, vertical = 14.dp))
                 Text("⏮", color = Color.White, fontSize = 20.sp,
                     modifier = Modifier.clip(CircleShape).background(Panel2)
+                        .semantics {
+                            contentDescription = "Torna all'inizio"
+                            role = Role.Button
+                        }
                         .clickable {
                             if (!engine.recording) {
-                                    engine.pause(); engine.seekMs(0)
+                                engine.pause(); engine.seekMs(0)
                                 tick = System.currentTimeMillis()
                             }
-                        }.padding(horizontal = 12.dp, vertical = 10.dp))
+                        }.padding(horizontal = 16.dp, vertical = 14.dp))
                 Button(
+                    modifier = Modifier.height(52.dp),
                     onClick = {
-                        if (!engine.recording && busy.isBlank()) showExport = true
+                        when {
+                            engine.recording ->
+                                message = "Ferma la registrazione per esportare"
+                            busy.isNotBlank() -> message = busy
+                            engine.totalFrames <= 0 ->
+                                message = "Progetto vuoto: metti un beat " +
+                                    "o registra prima"
+                            else -> showExport = true
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Blue),
                 ) { Text("Esporta", fontSize = 13.sp) }
@@ -1010,13 +1266,24 @@ fun EditorScreen(
             containerColor = Panel,
             title = { Text("Elimina questo pezzo?", color = Color.White) },
             text = {
-                Text(
-                    "${Logic.voiceName(layer)} · " +
-                        "${fmtMs(start * 1000 / Logic.SAMPLE_RATE)} – " +
-                        "${fmtMs(end * 1000 / Logic.SAMPLE_RATE)}\n" +
-                        "Elimini solo questo pezzo, il resto resta.",
-                    color = Grey,
-                )
+                Column {
+                    Text(
+                        "${Logic.voiceName(layer)} · " +
+                            "${fmtMs(start * 1000 / Logic.SAMPLE_RATE)} – " +
+                            "${fmtMs(end * 1000 / Logic.SAMPLE_RATE)}\n" +
+                            "Elimini solo questo pezzo, il resto resta.",
+                        color = Grey,
+                    )
+                    TextButton(onClick = {
+                        pendingDeleteSegment = null
+                        engine.pause()
+                        engine.seekMs(start * 1000 / Logic.SAMPLE_RATE)
+                        tick = System.currentTimeMillis()
+                    }) {
+                        Text("Vai a questo pezzo", color = Blue,
+                            fontWeight = FontWeight.Bold)
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = { deletePendingSegment() }) {
@@ -1083,7 +1350,8 @@ private fun copyExportTo(
     context: android.content.Context, scope: CoroutineScope,
     uri: android.net.Uri?, tmp: File?, onDone: (String) -> Unit,
 ) {
-    if (uri == null || tmp == null || !tmp.isFile) return
+    if (uri == null) { tmp?.delete(); return }
+    if (tmp == null || !tmp.isFile) return
     scope.launch {
         runCatching {
             withContext(Dispatchers.IO) {
@@ -1157,7 +1425,7 @@ private fun ExportBtn(label: String, onClick: () -> Unit) {
 fun SmallBtn(label: String, onClick: () -> Unit) {
     Text(label, color = Color.White, fontSize = 13.sp,
         modifier = Modifier.clip(RoundedCornerShape(50)).background(Panel2)
-            .clickable { onClick() }.padding(horizontal = 12.dp, vertical = 7.dp))
+            .clickable { onClick() }.padding(horizontal = 15.dp, vertical = 11.dp))
 }
 
 @Composable
@@ -1176,6 +1444,7 @@ private fun MixSlider(label: String, value: Float, onValue: (Float) -> Unit) {
 @Composable
 fun LaneRow(
     name: String, peaks: List<Float>, selected: Boolean, muted: Boolean,
+    solo: Boolean = false,
     locked: Boolean = false,
     isBeat: Boolean = false, progress: Float,
     onSelect: () -> Unit, onSeek: (Float) -> Unit, onMute: () -> Unit,
@@ -1185,7 +1454,12 @@ fun LaneRow(
     segments: List<Logic.Segment> = emptyList(),
     onZoom: ((Float, Float) -> Unit)? = null,
     onLock: (() -> Unit)? = null,
+    onSolo: (() -> Unit)? = null,
 ) {
+    val density = LocalDensity.current.density
+    // Dopo un pinch/drag il rilascio non deve diventare un tap che
+    // apre "elimina pezzo": zoom sicuro davvero.
+    val lastTransformAt = remember { mutableLongStateOf(0L) }
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnZoom by rememberUpdatedState(onZoom)
@@ -1205,13 +1479,23 @@ fun LaneRow(
                     modifier = Modifier.clip(RoundedCornerShape(50))
                         .background(Panel2)
                         .clickable { onLock?.invoke() }
-                        .padding(horizontal = 10.dp, vertical = 5.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp))
+                Text(if (solo) "Solo ✓" else "Solo",
+                    color = if (solo) Lime else Grey, fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(Panel2)
+                        .clickable { onSolo?.invoke() }
+                        .padding(horizontal = 12.dp, vertical = 9.dp))
                 Text(if (muted) "Muto" else "Mute",
                     color = if (muted) Red else Grey, fontSize = 12.sp,
                     modifier = Modifier.clickable { onMute() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp))
             } else {
-                Text("beat", color = Grey, fontSize = 11.sp)
+                Text(if (muted) "Muto" else "Mute",
+                    color = if (muted) Red else Grey, fontSize = 12.sp,
+                    modifier = Modifier.clickable { onMute() }
+                        .padding(horizontal = 12.dp, vertical = 9.dp))
             }
         }
         // Tempo sopra la casella: tacche e secondi del punto esatto,
@@ -1228,7 +1512,7 @@ fun LaneRow(
                 val startMs = (durationMs * windowStart).toLong()
                 val paint = android.graphics.Paint().apply {
                     color = android.graphics.Color.rgb(154, 154, 160)
-                    textSize = 26f
+                    textSize = 11f * density
                     isAntiAlias = true
                 }
                 var sec = (startMs / 1000 / stepSec) * stepSec
@@ -1240,7 +1524,7 @@ fun LaneRow(
                             Offset(x, 8f), 1.5f)
                         drawContext.canvas.nativeCanvas.drawText(
                             fmtMs(sec * 1000),
-                            (x + 3f).coerceAtMost(size.width - 52f),
+                            (x + 3f).coerceAtMost(size.width - 42f * density),
                             size.height - 2f, paint)
                     }
                     sec += stepSec
@@ -1250,6 +1534,8 @@ fun LaneRow(
         Box(Modifier.fillMaxWidth().height(64.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
+                    if (System.currentTimeMillis() -
+                        lastTransformAt.longValue < 350) return@detectTapGestures
                     val f = (offset.x / size.width).coerceIn(0f, 1f)
                     val tap = currentOnTap
                     if (tap != null) tap(f) else currentOnSeek(f)
@@ -1257,6 +1543,7 @@ fun LaneRow(
             }
             .pointerInput(Unit) {
                 detectTransformGestures { centroid, pan, zoomChange, _ ->
+                    lastTransformAt.longValue = System.currentTimeMillis()
                     val zoomCb = currentOnZoom
                     if (zoomCb != null &&
                         (zoomChange > 1.02f || zoomChange < 0.98f)) {
@@ -1275,7 +1562,7 @@ fun LaneRow(
                     val totalF = durationMs * Logic.SAMPLE_RATE / 1000f
                     val paint = android.graphics.Paint().apply {
                         color = android.graphics.Color.rgb(183, 240, 74)
-                        textSize = 24f
+                        textSize = 10f * density
                         isAntiAlias = true
                     }
                     segments.forEach { seg ->
@@ -1296,8 +1583,8 @@ fun LaneRow(
                                 Offset(x1, size.height), 2f)
                             drawContext.canvas.nativeCanvas.drawText(
                                 fmtMs(seg.start * 1000 / Logic.SAMPLE_RATE),
-                                (x0 + 3f).coerceAtMost(size.width - 52f),
-                                26f, paint)
+                                (x0 + 3f).coerceAtMost(size.width - 42f * density),
+                                14f * density, paint)
                         }
                     }
                 }

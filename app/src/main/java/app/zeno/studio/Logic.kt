@@ -62,6 +62,30 @@ object Logic {
         if (newLyrics.isBlank() && existingOnDisk.isNotBlank()) existingOnDisk
         else newLyrics
 
+    /**
+     * Decodifica testo importato senza perdere accenti: BOM UTF-16/UTF-8
+     * riconosciuti, UTF-8 stretto, ripiego Windows-1252 (testi italiani
+     * salvati da editor vecchi) invece di caratteri rotti.
+     */
+    fun decodeTextBytes(bytes: ByteArray): String {
+        if (bytes.size >= 2 &&
+            ((bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) ||
+             (bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()))) {
+            return String(bytes, Charsets.UTF_16).trim('\uFEFF')
+        }
+        val body = if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte())
+            bytes.copyOfRange(3, bytes.size) else bytes
+        return try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(body)).toString()
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            String(body, java.nio.charset.Charset.forName("windows-1252"))
+        }.trim('\uFEFF')
+    }
+
     /** Testo plausibile da un URI sconosciuto: niente binario spacciato. */
     fun looksLikeText(s: String): Boolean {
         if (s.isBlank()) return false
@@ -131,6 +155,7 @@ object Logic {
         beat: ShortArray?, beatVol: Float,
         layers: Array<ShortArray?>, layerVol: FloatArray, layerMute: BooleanArray,
         voiceOnly: Boolean, excludeLayer: Int = -1,
+        layerSolo: BooleanArray = BooleanArray(0),
     ) {
         val safeFrames = frames.coerceIn(0, out.size / 2)
         val bg = if (voiceOnly || !beatVol.isFinite()) 0f
@@ -143,9 +168,13 @@ object Logic {
                     l += beat[(f * 2).toInt()] * bg
                     r += beat[(f * 2 + 1).toInt()] * bg
                 }
+                val anySolo = layerSolo.any { it }
                 for (layer in layers.indices) {
                     if (layer == excludeLayer) continue
                     if (layer < layerMute.size && layerMute[layer]) continue
+                    // Solo attivo: suonano solo le voci in solo.
+                    if (anySolo &&
+                        !(layer < layerSolo.size && layerSolo[layer])) continue
                     val data = layers[layer] ?: continue
                     if (f < data.size) {
                         val vol = if (layer < layerVol.size && layerVol[layer].isFinite())
@@ -249,7 +278,7 @@ object Logic {
     data class Segment(val start: Long, val end: Long)
 
     /**
-     * Pezzi registrati in un layer: tratti con voce vera separati da
+     * Tratti registrati in un layer: voce vera separata da
      * silenzio. Funziona anche sui take vecchi senza metadati: tocchi
      * il pezzo sbagliato ed elimini solo quello, il resto resta.
      */
@@ -300,6 +329,8 @@ object Logic {
     fun displayPeaks(peaks: List<Float>): List<Float> {
         val peak = peaks.maxOrNull() ?: return peaks
         if (!peak.isFinite() || peak <= 0f) return peaks
+        // Voce piano dal microfono telefono (picco ~300): deve vedersi
+        // piena nella waveform. Solo display, audio intatto.
         val gain = min(200f, 0.95f / peak)
         if (gain <= 1f) return peaks
         return peaks.map { (it * gain).coerceIn(0f, 1f) }
@@ -360,6 +391,8 @@ data class MixSettings(
     // Lucchetto per voce: bloccata non si tocca/elimina/sposta,
     // zoom timeline resta libero in sicurezza.
     val layerLock: BooleanArray = BooleanArray(Logic.LAYERS),
+    val layerSolo: BooleanArray = BooleanArray(Logic.LAYERS),
+    var beatMute: Boolean = false,
     var monitorOn: Boolean = true,
     var monitorVol: Float = 100f,
     var countIn: Boolean = true,
@@ -371,7 +404,8 @@ data class MixSettings(
         countIn = o.countIn; selectedLayer = o.selectedLayer
         voiceCount = o.voiceCount
         o.layerVol.copyInto(layerVol); o.layerMute.copyInto(layerMute)
-        o.layerLock.copyInto(layerLock)
+        o.layerLock.copyInto(layerLock); o.layerSolo.copyInto(layerSolo)
+        beatMute = o.beatMute
         sanitize()
     }
 

@@ -81,6 +81,11 @@ object Mp3 {
                 }
                 if (n > 0) out.write(mp3buf, 0, n)
             }
+        } catch (e: java.io.IOException) {
+            throw IllegalStateException(
+                if ((e.message ?: "").contains("No space", ignoreCase = true))
+                    "Memoria del telefono piena: libera spazio e riprova"
+                else e.message ?: "scrittura MP3 non riuscita")
         } finally {
             runCatching { close?.invoke(encoder) }
         }

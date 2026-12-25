@@ -5,7 +5,7 @@ da ZENO, **senza plugin e senza Auto-Tune** (decisione definitiva di
 Alessandro, 2026-12-25). Design semplice tipo Voloco solo nel
 posizionamento: barra Lyrics/Wave in alto, lane al centro, record rosso
 tondo in basso. Nessun cerchio plugin, nessun effetto sulla voce.
-Nessun account, nessuna rete.
+Nessun account. Rete solo per l'aggiornamento automatico GitHub.
 
 ## Cosa fa
 
@@ -19,8 +19,8 @@ Nessun account, nessuna rete.
   dalla posizione scelta sulla waveform, conto iniziale 3·2·1 in silenzio
   (beat e registrazione partono insieme a fine conto, dal punto scelto), take, annulla take,
   elimina take, mute per layer. Niente doppie/sporche automatiche.
-- **Mix**: solo volume beat, volume layer, mute. Beat e voce mai
-  processati.
+- **Mix**: solo volume beat, volume layer, mute (anche beat), solo
+  per voce. Beat e voce mai processati.
 - **Lucchetto per voce** 🔒: bloccata non si tocca, non si elimina,
   non si registra sopra e non si sposta; zoom timeline libero in
   sicurezza. Stato salvato nel progetto, sblocca per modificare.
@@ -86,3 +86,34 @@ waveform voce sempre visibile in lime, anche in diretta.
 0.14.0-prova: testo importato scorribile e non modificabile, grande e chiaro.
 
 0.15.0-prova: fix testo da ZENO perso (beat presente, placeholder vuoto): classificazione testo/beat separata, EXTRA_TEXT e testo.txt uniti tenendo la copia piu completa, lettura testo con secondo tentativo, import che fallisce a voce alta se il testo dichiarato non arriva, salvataggio vuoto che non azzera lyrics.txt, estrazione intent con ripieghi.
+
+0.22.0-prova (vc22): audit maniacale completo. Import: reimportare lo
+stesso progetto da ZENO ricarica editor/testo/beat a schermo, beat
+senza estensione non scartato, primo beat vince, zip con .txt vuoto
+non chiude la ricerca, accenti UTF-8/UTF-16/Windows-1252. Registra:
+beat allo zero esatto del conto (flush silenzio accodato), take
+silenzioso scartato senza sovrascrivere la voce buona, stop nel conto
+= annullato, callback catturata (take mai nel progetto sbagliato),
+checkpoint ogni 15 s con recupero dopo crash/chiamata, tetto 15 min,
+focus audio (chiamata/altra app ferma e salva), cuffie staccate
+fermano e salvano, background/schermo spento ferma e salva, schermo
+acceso in play/record. Timeline: seek in play non rimbalza, pinch non
+apre elimina-pezzo, segmenti/picchi in cache (fluidita'), tempi a
+densita' vera, "Vai a questo pezzo", chips voci scorribili, rimuovi
+voce vuota, solo per voce, mute beat, landscape compatto col record
+sempre visibile, tocchi grandi e descrizioni accessibilita'.
+Salvataggi: indietro aspetta il salvataggio vero (errore = resti con
+messaggio), tmp unici, errori autosave visibili, memoria piena
+controllata prima di registra/import/export/aggiornamento con errori
+in italiano. Home: rinomina, lista vuota guidata, versione e
+controllo aggiornamenti manuale; aggiornamento con progresso ed
+errori visibili, CI pubblica anche studio.apk.sha256. Via inputLevel
+(nessuna barra livello in nessuna forma). Le versioni 0.16-0.21 non
+erano documentate in questo README.
+Fix compilazione: setPreferredDevice stava sul Builder (non esiste,
+la build non compilava), ora sull'AudioRecord costruito (API 28+).
+Verifica 0.22: compilazione completa Kotlin 2.0.21 + plugin Compose
+contro dipendenze vere 0 errori/0 warning (android-34 locale,
+compileSdk 35 in CI), 26/26 unit test JVM eseguiti (MP3 vero incluso),
+simulazione import testo+beat/punch/segmento/export OK. Gradle daemon
+bloccato nella VM: APK vero solo da CI/telefono.
