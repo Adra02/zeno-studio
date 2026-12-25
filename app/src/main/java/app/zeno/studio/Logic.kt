@@ -300,7 +300,7 @@ object Logic {
     fun displayPeaks(peaks: List<Float>): List<Float> {
         val peak = peaks.maxOrNull() ?: return peaks
         if (!peak.isFinite() || peak <= 0f) return peaks
-        val gain = min(30f, 0.95f / peak)
+        val gain = min(200f, 0.95f / peak)
         if (gain <= 1f) return peaks
         return peaks.map { (it * gain).coerceIn(0f, 1f) }
     }
