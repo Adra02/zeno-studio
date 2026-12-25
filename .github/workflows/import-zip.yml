@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'zeno-studio-separata-sorgente.zip'
+      - '.github/workflows/import-zip.yml'
   workflow_dispatch:
 permissions:
   contents: write
@@ -14,7 +15,8 @@ jobs:
       - name: Scompatta e verifica sorgente 0.9.0-prova
         run: |
           set -eux
-          unzip -l zeno-studio-separata-sorgente.zip | head -n 200
+          test -f zeno-studio-separata-sorgente.zip
+          unzip -l zeno-studio-separata-sorgente.zip
           rm -rf /tmp/src && mkdir -p /tmp/src
           unzip -q -o zeno-studio-separata-sorgente.zip -d /tmp/src
           ROOT=$(find /tmp/src -name settings.gradle -o -name settings.gradle.kts | head -1)
@@ -25,12 +27,14 @@ jobs:
           grep -R -n "Zeno Baby Studio" "$SRC" --exclude-dir=.git | head -n 50 || true
           grep -R -n -i -E "signingConfig|storeFile|keyAlias|a91f75e6" "$SRC" --exclude-dir=.git | head -n 100 || true
           find "$SRC" -type f \( -name '*.jks' -o -name '*.keystore' -o -name '*.p12' -o -name '*.pfx' \) -print
+          echo '--- android.yml nello ZIP ---'
+          cat "$SRC/.github/workflows/android.yml" || true
           rsync -a --exclude '.git' "$SRC"/ ./
           mkdir -p .github/workflows
           python3 - <<'PY'
           import pathlib, textwrap
           content = textwrap.dedent('''\
-                    name: Android
+                    name: Studio Android CI
                     on:
                       push:
                         branches: [main]
@@ -47,11 +51,13 @@ jobs:
                             with:
                               distribution: temurin
                               java-version: '17'
+                          - uses: gradle/actions/setup-gradle@v4
+                            with:
+                              gradle-version: '8.9'
                           - name: Test, compila e verifica firma stabile
                             run: |
                               set -eux
-                              chmod +x gradlew
-                              ./gradlew testDebugUnitTest assembleDebug --stacktrace
+                              gradle testDebugUnitTest assembleDebug --stacktrace
                               APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
                               test -n "$APK"
                               cp "$APK" studio.apk
@@ -87,11 +93,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
       - name: Test, compila e verifica firma stabile a91f75e6
         run: |
           set -eux
-          chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleDebug --stacktrace
+          gradle testDebugUnitTest assembleDebug --stacktrace
           APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
           test -n "$APK"
           cp "$APK" studio.apk
@@ -108,6 +116,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eux
+          cp studio.apk /tmp/studio.apk
           rm -f zeno-studio-separata-sorgente.zip .github/workflows/import-zip.yml studio.apk badging.txt certs.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -118,7 +127,7 @@ jobs:
           git push origin HEAD:main
           for i in 1 2 3 4 5; do
             gh release view v0.9.0-prova >/dev/null 2>&1 || gh release create v0.9.0-prova --target main --title "Zeno Baby Studio 0.9.0-prova" --notes "Zeno Baby Studio 0.9.0-prova. APK studio.apk con firma stabile a91f75e6, verificata in Actions." || true
-            if gh release view v0.9.0-prova >/dev/null 2>&1; then break; fi
+            if gh release upload v0.9.0-prova /tmp/studio.apk --clobber; then break; fi
             sleep 10
           done
-          gh release view v0.9.0-prova --json tagName,name,url
+          gh release view v0.9.0-prova --json tagName,name,assets,url
