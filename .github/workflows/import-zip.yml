@@ -1,0 +1,52 @@
+name: Import ZIP Baby Studio 0.21
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-zip.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Estrai ZIP e sincronizza sorgente
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP=zeno-studio-separata-sorgente.zip
+          test -f "$ZIP"
+          mkdir -p /tmp/import /tmp/keep
+          [ -f ci/debug.keystore ] && cp ci/debug.keystore /tmp/keep/debug.keystore || true
+          [ -f .github/workflows/android.yml ] && cp .github/workflows/android.yml /tmp/keep/android.yml || true
+          unzip -q "$ZIP" -d /tmp/import
+          ROOT=""
+          for d in /tmp/import /tmp/import/* /tmp/import/*/* /tmp/import/*/*/*; do
+            if [ -d "$d/app" ] && ls "$d"/settings.gradle* >/dev/null 2>&1; then ROOT="$d"; break; fi
+          done
+          if [ -z "$ROOT" ]; then echo "Radice progetto non trovata"; find /tmp/import -maxdepth 3 | head -100; exit 1; fi
+          echo "ROOT=$ROOT"
+          ls -la "$ROOT"
+          grep -q '0.21.0-prova' "$ROOT"/app/build.gradle*
+          grep -Eq 'versionCode[[:space:]]*=[[:space:]]*21([^0-9]|$)' "$ROOT"/app/build.gradle*
+          rsync -a --delete --exclude '.git/' --exclude "$ZIP" --exclude '.github/workflows/import-zip.yml' --exclude 'ci/' "$ROOT"/ ./
+          mkdir -p ci .github/workflows
+          [ -f /tmp/keep/debug.keystore ] && cp /tmp/keep/debug.keystore ci/debug.keystore || true
+          [ -f .github/workflows/android.yml ] || cp /tmp/keep/android.yml .github/workflows/android.yml
+          test -f ci/debug.keystore
+          perl -i -pe 's/0\.\d+\.0-prova/0.21.0-prova/g' .github/workflows/android.yml
+          grep -q 'zeno-studio-separata-sorgente.zip' .github/workflows/android.yml || perl -i -pe 's/^(\s*)studio\.apk\s*$/$1studio.apk\n$1zeno-studio-separata-sorgente.zip/' .github/workflows/android.yml
+          perl -i -pe 's/^(\s*)body:.*/$1body: "Baby Studio 0.21.0-prova - blocco\/sblocco ogni voce, zoom sicuro. APK studio.apk e ZIP sorgente allegati."/' .github/workflows/android.yml
+          grep -n '0.21.0-prova\|studio.apk\|zeno-studio-separata' .github/workflows/android.yml
+          rm -f .github/workflows/import-zip.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git diff --cached --stat
+          if git diff --cached --quiet; then echo "Nessuna modifica"; exit 0; fi
+          git commit -m "Baby Studio 0.21.0-prova - importa ZIP sorgente (blocco/sblocco ogni voce, zoom sicuro)"
+          git push origin HEAD:main
