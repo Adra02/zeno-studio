@@ -24,7 +24,50 @@ jobs:
           echo "SRC=$src"
           rsync -a --exclude='.git/' "$src"/ ./
           rm -f zeno-studio-separata-sorgente.zip
-          if [ -f .github/workflows/android.yml ]; then sed -i "s/0\.3\.0-prova/0.7.0-prova/g; s/0\.3\.0/0.7.0/g; s/Studio 0.7.0-prova/Zeno Baby Studio 0.7.0-prova/g; s/Zeno Zeno Baby/Zeno Baby/g" .github/workflows/android.yml; cat .github/workflows/android.yml; grep -q "v0.7.0-prova" .github/workflows/android.yml; grep -q "Zeno Baby Studio 0.7.0-prova" .github/workflows/android.yml; fi
+          mkdir -p .github/workflows
+          cat > .github/workflows/android.yml <<'YAML'
+          name: Android CI
+          on:
+            push:
+              branches: [main]
+              tags: ['v0.7.0-prova']
+            pull_request:
+            workflow_dispatch:
+          permissions:
+            contents: write
+          jobs:
+            build:
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/checkout@v4
+                - uses: actions/setup-java@v4
+                  with:
+                    distribution: temurin
+                    java-version: '17'
+                - uses: gradle/actions/setup-gradle@v4
+                  with:
+                    gradle-version: '8.9'
+                - name: Test e assembleDebug
+                  run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+                - name: Prepara studio.apk
+                  run: cp app/build/outputs/apk/debug/app-debug.apk studio.apk
+                - uses: actions/upload-artifact@v4
+                  with:
+                    name: studio-debug-apk
+                    path: studio.apk
+                - name: Pubblica release
+                  if: startsWith(github.ref, 'refs/tags/v0.7.0-prova')
+                  uses: softprops/action-gh-release@v2
+                  with:
+                    name: Zeno Baby Studio 0.7.0-prova
+                    files: studio.apk
+                    body: |
+                      APK debug di Zeno Baby Studio 0.7.0-prova.
+                      Selezione progetto da ZENO, scheda Pezzi.
+          YAML
+          cat .github/workflows/android.yml
+          grep -q "v0.7.0-prova" .github/workflows/android.yml
+          grep -q "Zeno Baby Studio 0.7.0-prova" .github/workflows/android.yml
           echo '== AUDIT versione/nome =='
           grep -R "0.7.0-prova" app/ --include='*.kts' --include='*.gradle'
           grep -RE "versionCode[ =]+7([^0-9]|$)" app/
