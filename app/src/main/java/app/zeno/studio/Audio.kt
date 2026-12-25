@@ -644,8 +644,8 @@ class AudioEngine(context: Context) {
         val builtInMic = audioManager
             ?.getDevices(AudioManager.GET_DEVICES_INPUTS)
             ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
-        if (builtInMic != null) builder.setPreferredDevice(builtInMic)
-        return builder.build()
+        // dispositivo preferito impostato sul recorder
+        return builder.build().also { if (builtInMic != null && Build.VERSION.SDK_INT >= 23) it.preferredDevice = builtInMic }
     }
 
     /**
