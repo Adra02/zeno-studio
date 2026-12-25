@@ -22,11 +22,9 @@ jobs:
           unzip -q zeno-studio-separata-sorgente.zip -d /tmp/import-studio
           SRC=$(find /tmp/import-studio -maxdepth 4 -type d -name app -printf '%h\n' | head -n1)
           test -n "$SRC"
-          rsync -a --delete --exclude '.git/' --exclude 'zeno-studio-separata-sorgente.zip' --exclude '.github/workflows/android.yml' --exclude '.github/workflows/import-release.yml' --exclude '.github/workflows/import-release.yml/' --exclude 'ci/' "$SRC/" ./
-          sed -i "s/0\.22\.0-prova/0.23.0-prova/g; s/0\.22/0.23/g; s/versionCode 22/versionCode 23/g; s/versionCode='22'/versionCode='23'/g; s/versionCode\[ =\]+22/versionCode[ =]+23/g" .github/workflows/android.yml
+          rsync -a --delete --exclude '.git/' --exclude 'zeno-studio-separata-sorgente.zip' --exclude '.github/' --exclude 'ci/' "$SRC/" ./
           grep -R -E 'versionCode[ =]+23([^0-9]|$)' -n app
           grep -R -F '0.23.0-prova' -n app
-          grep -R -F '0.23.0-prova' -n .github/workflows/android.yml
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
