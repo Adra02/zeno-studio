@@ -1,0 +1,59 @@
+name: Unpack source ZIP
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip:
+        description: ZIP file at repository root
+        required: true
+      src_subdir:
+        description: Folder inside ZIP holding source root (empty = ZIP root)
+        required: false
+        default: ""
+      message:
+        description: Commit message
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Unpack ZIP and replace source tree
+        env:
+          ZIP: ${{ inputs.zip }}
+          SUB: ${{ inputs.src_subdir }}
+          MSG: ${{ inputs.message }}
+        run: |
+          set -euo pipefail
+          test -f "$ZIP"
+          rm -rf /tmp/src && mkdir -p /tmp/src
+          unzip -q "$ZIP" -d /tmp/src
+          echo "--- ZIP top level ---"
+          ls -la /tmp/src
+          SRC="/tmp/src"
+          if [ -n "$SUB" ]; then SRC="/tmp/src/$SUB"; fi
+          test -d "$SRC/app"
+          ls "$SRC"/settings.gradle* >/dev/null
+          for d in "$SRC"/*/; do
+            name="$(basename "$d")"
+            if [ "$name" != "app" ] && [ -d "$d/app" ] && ls "$d"/settings.gradle* >/dev/null 2>&1; then
+              echo "Removing nested duplicate folder: $name"
+              rm -rf "$d"
+            fi
+          done
+          rm -rf "$SRC/app/build" "$SRC/build" "$SRC/.gradle" "$SRC/local.properties"
+          echo "--- Source root ---"
+          ls -la "$SRC"
+          rsync -a --delete --exclude '.git' "$SRC"/ ./
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "$MSG"
+          git push
