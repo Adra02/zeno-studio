@@ -23,9 +23,7 @@ jobs:
           SRC=$(dirname "$ROOT")
           grep -R -n "0.12.0-prova" "$SRC" --exclude-dir=.git | head -n 20
           grep -R -n -E "versionCode[^0-9]*12([^0-9]|$)" "$SRC" --exclude-dir=.git | head -n 20
-          rsync -a --delete --exclude '.git' --exclude 'zeno-studio-separata-sorgente.zip' --exclude '.github/workflows/import-zip.yml' "$SRC"/ ./
-          echo '--- correzione riferimenti Logic in MixSettings ---'
-          grep -R -n -E "LAYERS|DEFAULT_VOICES" app/src/main/java --include='*.kt' || true
+          rsync -a --delete --exclude '.git' --exclude 'zeno-studio-separata-sorgente.zip' --exclude '.github/workflows/import-zip.yml' --exclude 'app/build' --exclude 'build' --exclude '.gradle' "$SRC"/ ./
           python3 - <<'PY'
           import pathlib
           for p in pathlib.Path('app/src/main/java').rglob('Logic.kt'):
@@ -36,7 +34,6 @@ jobs:
               p.write_text(s)
               print(p)
           PY
-          grep -R -n -E "LAYERS|DEFAULT_VOICES" app/src/main/java --include='*.kt' || true
           mkdir -p .github/workflows
           python3 - <<'PY'
           import pathlib, textwrap
@@ -81,19 +78,6 @@ jobs:
                             with:
                               name: studio-apk
                               path: studio.apk
-                          - name: Pubblica release v0.12.0-prova
-                            if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
-                            env:
-                              GH_TOKEN: ${{ github.token }}
-                            run: |
-                              set -eux
-                              NOTES="Zeno Baby Studio 0.12.0-prova (versionCode 12). Timeline manuale, niente barra rossa destra, Voce1/Voce2, testo, waveform, auto update. APK studio.apk con firma stabile a91f75e6, verificata in Actions."
-                              for i in 1 2 3 4 5; do
-                                gh release view v0.12.0-prova >/dev/null 2>&1 || gh release create v0.12.0-prova --target main --title "Zeno Baby Studio 0.12.0-prova" --notes "$NOTES" || true
-                                if gh release upload v0.12.0-prova studio.apk --clobber; then break; fi
-                                sleep 10
-                              done
-                              gh release view v0.12.0-prova --json tagName,name,assets,url
                     ''')
           pathlib.Path('.github/workflows/android.yml').write_text(content)
           PY
@@ -126,12 +110,15 @@ jobs:
         run: |
           set -eux
           cp studio.apk /tmp/studio.apk
+          rm -rf app/build build .gradle
           rm -f zeno-studio-separata-sorgente.zip .github/workflows/import-zip.yml studio.apk badging.txt certs.txt
+          printf '%s\n' '.gradle/' 'build/' 'app/build/' 'studio.apk' 'badging.txt' 'certs.txt' >> .gitignore
+          sort -u .gitignore -o .gitignore
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git status --short
-          git diff --cached --stat
+          git status --short | head -n 100
+          git diff --cached --stat | tail -n 20
           git commit -m "Zeno Baby Studio 0.12.0-prova - firma stabile a91f75e6" || echo "Nessuna modifica da committare"
           git push origin HEAD:main
           NOTES="Zeno Baby Studio 0.12.0-prova (versionCode 12). Timeline manuale, niente barra rossa destra, Voce1/Voce2, testo, waveform, auto update. APK studio.apk con firma stabile a91f75e6, verificata in Actions."
