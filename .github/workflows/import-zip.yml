@@ -22,12 +22,7 @@ jobs:
           test -n "$ROOT"
           rsync -a --delete --exclude '.git' --exclude '.github/workflows' --exclude 'zeno-studio-separata-sorgente.zip' "$ROOT"/ ./
           python3 - <<'PY'
-          import pathlib, re
-          p = pathlib.Path('app/src/main/java/app/zeno/studio/Logic.kt')
-          if p.exists():
-              s = p.read_text()
-              s = re.sub(r'(?<!Logic\.)(?<!fun )\b(DEFAULT_VOICES|DEFAULT_LAYERS)\b', r'Logic.\1', s)
-              p.write_text(s)
+          import pathlib
           for name in ['.github/workflows/android.yml', 'README.md']:
               q = pathlib.Path(name)
               if q.exists():
@@ -49,6 +44,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Install stable debug keystore
+        run: |
+          if [ -f ci/debug.keystore ]; then mkdir -p ~/.android; cp ci/debug.keystore ~/.android/debug.keystore; fi
       - name: Test and build
         run: |
           set -eux
