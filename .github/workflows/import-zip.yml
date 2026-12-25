@@ -1,0 +1,67 @@
+name: Importa ZIP e pubblica 0.7.0-prova
+on:
+  push:
+    paths: ['zeno-studio-separata-sorgente.zip']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scompatta ZIP e audit completo
+        run: |
+          set -eux
+          test -f zeno-studio-separata-sorgente.zip
+          mkdir -p /tmp/import
+          unzip -o zeno-studio-separata-sorgente.zip -d /tmp/import
+          ls -la /tmp/import
+          if [ -f /tmp/import/gradlew ]; then src=/tmp/import; else d=$(find /tmp/import -maxdepth 3 -name gradlew -print -quit); test -n "$d"; src=$(dirname "$d"); fi
+          echo "SRC=$src"
+          rsync -a --exclude='.git/' "$src"/ ./
+          rm -f zeno-studio-separata-sorgente.zip
+          if [ -f .github/workflows/android.yml ]; then sed -i "s/v0\.3/v0.7.0-prova/g; s/Zeno Studio 0.3/Zeno Baby Studio 0.7.0-prova/g" .github/workflows/android.yml; cat .github/workflows/android.yml; fi
+          echo '== AUDIT versione/nome =='
+          grep -R "0.7.0-prova" app/ --include='*.kts' --include='*.gradle'
+          grep -RE "versionCode[ =]+7([^0-9]|$)" app/
+          grep -R "Zeno Baby Studio" app/src/main/
+          echo '== AUDIT icona =='
+          find app/src/main/res -iname '*ic_launcher*' -print | tee /tmp/icons.txt
+          test -s /tmp/icons.txt
+          grep -R "ic_launcher" app/src/main/AndroidManifest.xml
+          echo '== AUDIT selezione ZENO e Pezzi =='
+          grep -R "Scegli progetto" app/src/main/
+          grep -R "ZENO" app/src/main/ | head -n 80
+          grep -R "Pezzi" app/src/main/ | head -n 80
+          grep -R "Barra" app/src/main/ | head -n 80
+          grep -R "Sezione" app/src/main/ | head -n 80
+          ls -la
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test e assembleDebug
+        run: |
+          set -eux
+          chmod +x gradlew
+          ./gradlew test assembleDebug --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/studio.apk
+          ls -lh /tmp/studio.apk
+      - name: Commit su main, tag e release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          rm -f .github/workflows/import-zip.yml studio.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then echo 'Nessuna modifica da committare'; else git commit -m "Zeno Baby Studio 0.7.0-prova"; git push origin HEAD:main; fi
+          if git rev-parse v0.7.0-prova >/dev/null 2>&1; then echo 'Tag gia esistente'; else git tag v0.7.0-prova; git push origin v0.7.0-prova; fi
+          if gh release view v0.7.0-prova >/dev/null 2>&1; then gh release upload v0.7.0-prova /tmp/studio.apk --clobber; else gh release create v0.7.0-prova /tmp/studio.apk --title "Zeno Baby Studio 0.7.0-prova" --notes "Zeno Baby Studio 0.7.0-prova. Selezione progetto da ZENO, scheda Pezzi. APK debug: studio.apk"; fi
+          gh release view v0.7.0-prova
