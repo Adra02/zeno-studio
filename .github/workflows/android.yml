@@ -1,14 +1,12 @@
 name: Studio Android CI
-
 on:
   push:
     branches: [main]
-    tags: ['v0.3.0-prova']
+    tags: ['v0.8.0-prova']
+  pull_request:
   workflow_dispatch:
-
 permissions:
   contents: write
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -21,31 +19,27 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Test e build APK Studio
+      - name: Test e assembleDebug
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
-      - name: Verifica APK
+      - name: Prepara e verifica studio.apk
         run: |
-          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
-          test -n "$APK"
-          mkdir -p dist
-          cp "$APK" dist/studio.apk
+          cp app/build/outputs/apk/debug/app-debug.apk studio.apk
           AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)
-          "$AAPT" dump badging dist/studio.apk > "$RUNNER_TEMP/badging.txt"
-          head -3 "$RUNNER_TEMP/badging.txt"
-          grep -q "versionName='0.3.0-prova'" "$RUNNER_TEMP/badging.txt"
-          ls -lh dist/studio.apk
-      - name: Carica artefatto APK
-        uses: actions/upload-artifact@v4
+          "$AAPT" dump badging studio.apk > "$RUNNER_TEMP/badging.txt"
+          grep -q "versionName='0.8.0-prova'" "$RUNNER_TEMP/badging.txt"
+          grep -q "versionCode='8'" "$RUNNER_TEMP/badging.txt"
+          grep -q "application-label:'Zeno Baby Studio'" "$RUNNER_TEMP/badging.txt"
+          ls -lh studio.apk
+      - uses: actions/upload-artifact@v4
         with:
-          name: studio-apk
-          path: dist/studio.apk
-      - name: Pubblica release di prova
-        if: github.ref == 'refs/tags/v0.3.0-prova'
+          name: studio-debug-apk
+          path: studio.apk
+      - name: Pubblica release
+        if: startsWith(github.ref, 'refs/tags/v0.8.0-prova')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.3.0-prova
-          name: Studio 0.3.0-prova
+          name: Zeno Baby Studio 0.8.0-prova
+          files: studio.apk
           body: |
-            APK di prova Studio 0.3.0 (app separata per scrivere sul beat).
-            Build automatica: test unitari + assembleDebug.
-          files: dist/studio.apk
+            APK debug di Zeno Baby Studio 0.8.0-prova.
+            Selezione progetto da ZENO, scheda Pezzi.
