@@ -1,7 +1,7 @@
 name: Importa ZIP sorgente
 on:
   push:
-    paths: ['zeno-studio-separata-sorgente.zip']
+    paths: ['zeno-studio-separata-sorgente.zip', '.github/workflows/import-zip.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -34,13 +34,19 @@ jobs:
           fi
           echo "Sorgente: $SRC"
           ls -la "$SRC"
-          test -f "$SRC/.github/workflows/android.yml"
-          grep -F "$TAG" "$SRC/.github/workflows/android.yml"
-          grep -R -F "$VERSIONE" "$SRC" --exclude-dir=.git | head -n 20
+          grep -R -F "$VERSIONE" "$SRC/app" | head -n 20
+          echo "--- workflow nello ZIP ---"
+          cat "$SRC/.github/workflows/android.yml" || true
+          cp .github/workflows/android.yml /tmp/android.yml.bak
           if [ -f ci/debug.keystore ]; then cp ci/debug.keystore /tmp/debug.keystore.bak; fi
           rsync -a --delete --exclude=.git --exclude="$ZIP" --exclude=.github/workflows/import-zip.yml "$SRC"/ ./
           rm -f "$ZIP" .github/workflows/import-zip.yml
-          if [ ! -f ci/debug.keystore ] && [ -f /tmp/debug.keystore.bak ]; then mkdir -p ci && cp /tmp/debug.keystore.bak ci/debug.keystore && echo "keystore preservata"; fi
+          mkdir -p .github/workflows ci
+          cp /tmp/android.yml.bak .github/workflows/android.yml
+          sed -i "s/v0\\.2\\.1-prova/$TAG/g; s/0\\.2\\.1/$VERSIONE/g" .github/workflows/android.yml
+          grep -E "VERSION:|TAG:|studio.apk" .github/workflows/android.yml
+          if [ -f /tmp/debug.keystore.bak ]; then cp /tmp/debug.keystore.bak ci/debug.keystore; fi
+          test -f ci/debug.keystore
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
