@@ -44,7 +44,7 @@ jobs:
       - name: Build e verifica firma stabile
         run: |
           set -eux
-          base64 -d ci/debug.keystore.b64 > ci/debug.keystore
+          mkdir -p "$HOME/.android" && cp ci/debug.keystore "$HOME/.android/debug.keystore"
           gradle --no-daemon testDebugUnitTest assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk studio.apk
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
