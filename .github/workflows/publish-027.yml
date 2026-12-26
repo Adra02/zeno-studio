@@ -1,0 +1,29 @@
+name: Publish 0.27 source
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract and verify source ZIP
+        run: |
+          rm -rf /tmp/zeno-src && mkdir -p /tmp/zeno-src
+          unzip -q zeno-studio-separata-sorgente.zip -d /tmp/zeno-src
+          ROOT=$(find /tmp/zeno-src -name settings.gradle -printf '%h\n' | head -n1)
+          test -n "$ROOT"
+          grep -q "versionName '0.27.0-prova'" "$ROOT/app/build.gradle"
+          grep -q "versionCode 27" "$ROOT/app/build.gradle"
+          test -f "$ROOT/ci/debug.keystore"
+          echo "ROOT=$ROOT" >> "$GITHUB_ENV"
+      - name: Commit extracted source
+        run: |
+          rsync -a --delete --exclude '.git/' --exclude '.github/workflows/' --exclude 'zeno-studio-separata-sorgente.zip' "$ROOT/" ./
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          if git diff --cached --quiet; then echo 'No source changes'; exit 0; fi
+          git commit -m 'Import 0.27.0-prova sorgente da ZIP'
+          git push
