@@ -19,8 +19,10 @@ jobs:
           if [ "$entries" -eq 1 ] && [ -d "$(find /tmp/src -mindepth 1 -maxdepth 1)" ] && [ ! -e /tmp/src/app ] && [ ! -e /tmp/src/build.gradle.kts ] && [ ! -e /tmp/src/settings.gradle.kts ]; then SRC=$(find /tmp/src -mindepth 1 -maxdepth 1); fi
           echo "Source root: $SRC"
           find "$SRC" -maxdepth 2 | head -100
-          rsync -a --delete --exclude='.git/' --exclude='zeno-rec-0.34.0-google-sync-sorgente.zip' --exclude='.github/workflows/import-source.yml' "$SRC"/ ./
-          rm -f .github/workflows/import-source.yml
+          mkdir -p /tmp/wf && cp -a .github/workflows/. /tmp/wf/ 2>/dev/null || true
+          rsync -a --delete --exclude='.git/' --exclude='zeno-rec-0.34.0-google-sync-sorgente.zip' --exclude='.github/workflows/' "$SRC"/ ./
+          mkdir -p .github/workflows && cp -a /tmp/wf/. .github/workflows/
+          if [ -f "$SRC/.github/workflows/android.yml" ]; then cp "$SRC/.github/workflows/android.yml" /tmp/android-new.yml; echo '---NEW ANDROID WORKFLOW---'; cat /tmp/android-new.yml; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
