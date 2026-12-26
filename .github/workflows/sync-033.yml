@@ -11,23 +11,24 @@ jobs:
       - name: Sincronizza sorgenti dallo ZIP
         run: |
           set -euo pipefail
-          unzip -l zeno-studio-separata-sorgente.zip | head -50
           mkdir -p /tmp/src
           unzip -q zeno-studio-separata-sorgente.zip -d /tmp/src
           ls -la /tmp/src
           grep -F "0.33.0-prova" /tmp/src/app/build.gradle.kts
           grep -E "versionCode[[:space:]]*=[[:space:]]*33" /tmp/src/app/build.gradle.kts
+          ls -la /tmp/src/.github/workflows/ || true
+          cat /tmp/src/.github/workflows/android.yml || true
           cp ci/debug.keystore /tmp/debug.keystore.orig
+          cp .github/workflows/android.yml /tmp/android.yml.orig
           sha256sum ci/debug.keystore
           rsync -a --delete --exclude='.git/' --exclude='zeno-studio-separata-sorgente.zip' /tmp/src/ ./
-          mkdir -p ci
+          mkdir -p ci .github/workflows
           cp /tmp/debug.keystore.orig ci/debug.keystore
+          cp /tmp/android.yml.orig .github/workflows/android.yml
           sha256sum ci/debug.keystore
           rm -f .github/workflows/sync-033.yml
-          if [ -f .github/workflows/android.yml ]; then
-            sed -i 's/0\.32\.0-prova/0.33.0-prova/g; s/versionCode 32/versionCode 33/g; s/versionCode=32/versionCode=33/g' .github/workflows/android.yml
-            grep -n "0.33.0-prova" .github/workflows/android.yml
-          fi
+          sed -i 's/0\.32\.0-prova/0.33.0-prova/g; s/versionCode 32/versionCode 33/g' .github/workflows/android.yml
+          grep -n "0.33.0-prova" .github/workflows/android.yml
           git config user.name "Adra02"
           git config user.email "Adra02@users.noreply.github.com"
           git add -A
