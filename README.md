@@ -150,3 +150,5 @@ integrata come ic_launcher e ic_launcher_round in tutte le densità
 maschera circolare e leggero rientro per non tagliare l'onda).
 Sorgente in `branding/zeno-rec-icon.png`. Package, firma stabile e
 dati/progetti invariati: si aggiorna sopra senza disinstallare.
+
+0.33.0-prova (vc33): barra bassa uniforme stile Zeno Start, lettere intere, REC distinto.

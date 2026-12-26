@@ -1702,118 +1702,88 @@ fun EditorScreen(
             // waveform della sua lane Timeline, anche in diretta.
             }
 
-            // Barra bassa: monitor, conto, record, play, inizio, export
-            Row(Modifier.fillMaxWidth().padding(12.dp),
+            // Barra bassa uniforme stile Zeno Start: stessa altezza,
+            // stesso allineamento e lettere intere. Solo REC distinto.
+            Row(Modifier.fillMaxWidth().height(96.dp).padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("🎧", color = if (monitorOn) Color.Black else Color.White, fontSize = 20.sp,
-                        modifier = Modifier.clip(CircleShape)
-                            .background(if (monitorOn) Blue else Panel2)
-                            .semantics {
-                                contentDescription =
-                                    if (monitorOn) "Monitor voce acceso"
-                                    else "Monitor voce spento"
-                                role = Role.Button
-                            }
-                            .clickable {
-                                monitorOn = !monitorOn
-                                engine.mix.monitorOn = monitorOn; autosave()
-                                if (monitorOn && !engine.wiredHeadphones()) {
-                                    message = "Monitor pronto: metti cuffie " +
-                                        "cablate per sentirti"
-                                }
-                            }.padding(14.dp))
-                    Text(if (monitorOn) "Voce ON" else "Voce OFF", color = Grey, fontSize = 10.sp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                @Composable
+                fun BottomBtn(label: String, icon: String, active: Boolean = false,
+                    desc: String, onClick: () -> Unit) {
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center) {
+                        Box(Modifier.size(56.dp).clip(CircleShape)
+                            .background(if (active) Blue else Panel2)
+                            .border(1.dp, if (active) Blue else Grey.copy(alpha = 0.35f), CircleShape)
+                            .semantics { contentDescription = desc; role = Role.Button }
+                            .clickable(onClick = onClick),
+                            contentAlignment = Alignment.Center) {
+                            Text(icon, color = if (active) Color.Black else Color.White,
+                                fontSize = if (icon.length > 2) 14.sp else 21.sp,
+                                fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(label, color = Grey, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                    }
                 }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("3·2·1", color = if (countIn) Color.Black else Color.White, fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clip(CircleShape)
-                            .background(if (countIn) Blue else Panel2)
-                            .semantics {
-                                contentDescription =
-                                    if (countIn) "Conto iniziale acceso"
-                                    else "Conto iniziale spento"
-                                role = Role.Button
-                            }
-                            .clickable {
-                                if (!engine.recording) {
-                                    countIn = !countIn
-                                    engine.mix.countIn = countIn; autosave()
-                                }
-                            }.padding(horizontal = 14.dp, vertical = 15.dp))
-                    Text("Conto", color = Grey, fontSize = 10.sp)
+                BottomBtn(if (monitorOn) "Voce ON" else "Voce OFF", "🎧", monitorOn,
+                    if (monitorOn) "Monitor voce acceso" else "Monitor voce spento") {
+                    monitorOn = !monitorOn; engine.mix.monitorOn = monitorOn; autosave()
+                    if (monitorOn && !engine.wiredHeadphones())
+                        message = "Monitor pronto: metti cuffie cablate per sentirti"
                 }
-                Box(
-                    Modifier.size(72.dp).clip(CircleShape).background(Red)
+                BottomBtn("Conto", "3·2·1", countIn,
+                    if (countIn) "Conto iniziale acceso" else "Conto iniziale spento") {
+                    if (!engine.recording) { countIn = !countIn; engine.mix.countIn = countIn; autosave() }
+                }
+                Column(Modifier.weight(1.15f), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center) {
+                    Box(Modifier.size(72.dp).clip(CircleShape).background(Red)
                         .border(3.dp, Color.White, CircleShape)
-                        .semantics {
-                            contentDescription =
-                                if (effectiveRecording) "Ferma registrazione"
-                                else "Registra"
-                            role = Role.Button
-                        }
-                        .pointerInput(Unit) {
-                            detectTapGestures(onPress = {
-                                toggleRecord(); tryAwaitRelease()
-                            })
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(if (effectiveRecording) "■" else "●",
-                        color = Color.White, fontSize = 26.sp)
+                        .semantics { contentDescription = if (effectiveRecording) "Ferma registrazione" else "Registra"; role = Role.Button }
+                        .pointerInput(Unit) { detectTapGestures(onPress = { toggleRecord(); tryAwaitRelease() }) },
+                        contentAlignment = Alignment.Center) {
+                        Text(if (effectiveRecording) "■" else "●", color = Color.White, fontSize = 26.sp)
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text("REC", color = Grey, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, softWrap = false)
                 }
-                Text(if (engine.playing && !engine.recording) "❚❚" else "▶",
-                    color = Color.White, fontSize = 24.sp,
-                    modifier = Modifier.clip(CircleShape).background(Panel2)
-                        .semantics {
-                            contentDescription =
-                                if (engine.playing && !engine.recording) "Pausa"
-                                else "Play"
-                            role = Role.Button
-                        }
+                BottomBtn(if (engine.playing && !engine.recording) "Pausa" else "Play",
+                    if (engine.playing && !engine.recording) "❚❚" else "▶", false,
+                    if (engine.playing && !engine.recording) "Pausa" else "Play") {
+                    when {
+                        leaving -> Unit
+                        !loaded -> message = "Carico il progetto, un attimo"
+                        engine.recording -> message = "Stai registrando: ferma prima"
+                        engine.playing -> engine.pause()
+                        engine.totalFrames > 0 -> engine.play()
+                        else -> message = "Metti un beat o registra prima"
+                    }
+                    tick = System.currentTimeMillis()
+                }
+                BottomBtn("Inizio", "⏮", false, "Torna all'inizio") {
+                    if (!engine.recording) { engine.pause(); engine.seekMs(0); tick = System.currentTimeMillis() }
+                }
+                Column(Modifier.weight(1.25f), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center) {
+                    Box(Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(28.dp))
+                        .background(Blue)
+                        .semantics { contentDescription = "Esporta"; role = Role.Button }
                         .clickable {
                             when {
-                                leaving -> Unit
-                                !loaded ->
-                                    message = "Carico il progetto, un attimo"
-                                engine.recording ->
-                                    message = "Stai registrando: ferma prima"
-                                engine.playing -> engine.pause()
-                                engine.totalFrames > 0 -> engine.play()
-                                else ->
-                                    message = "Metti un beat o registra prima"
+                                engine.recording -> message = "Ferma la registrazione per esportare"
+                                busy.isNotBlank() -> message = busy
+                                engine.totalFrames <= 0 -> message = "Progetto vuoto: metti un beat o registra prima"
+                                else -> showExport = true
                             }
-                            tick = System.currentTimeMillis()
-                        }.padding(horizontal = 20.dp, vertical = 14.dp))
-                Text("⏮", color = Color.White, fontSize = 20.sp,
-                    modifier = Modifier.clip(CircleShape).background(Panel2)
-                        .semantics {
-                            contentDescription = "Torna all'inizio"
-                            role = Role.Button
-                        }
-                        .clickable {
-                            if (!engine.recording) {
-                                engine.pause(); engine.seekMs(0)
-                                tick = System.currentTimeMillis()
-                            }
-                        }.padding(horizontal = 16.dp, vertical = 14.dp))
-                Button(
-                    modifier = Modifier.height(52.dp).width(84.dp),
-                    onClick = {
-                        when {
-                            engine.recording ->
-                                message = "Ferma la registrazione per esportare"
-                            busy.isNotBlank() -> message = busy
-                            engine.totalFrames <= 0 ->
-                                message = "Progetto vuoto: metti un beat " +
-                                    "o registra prima"
-                            else -> showExport = true
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.Black),
-                ) { Text("Esporta", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                        }, contentAlignment = Alignment.Center) {
+                        Text("Esporta", color = Color.Black, fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text("Salva", color = Grey, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                }
             }
         }
 
