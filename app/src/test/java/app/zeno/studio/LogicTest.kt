@@ -395,6 +395,22 @@ class LogicTest {
         assertTrue(Logic.takePeak(base) > 0)
     }
 
+    @Test fun modificaPezzoSpostaTagliaVolume() {
+        val base = shortArrayOf(0, 1000, 2000, 3000, 0, 0, 0, 0, 500)
+        // Sposta +2, taglia 1 inizio, volume 50%: resta 1000,1500 a 4,5.
+        val out = Logic.editSegment(base, Logic.Segment(1, 4),
+            shiftFrames = 2, trimStart = 1, gainPercent = 50f)
+        assertArrayEquals(shortArrayOf(0, 0, 0, 0, 1000, 1500, 0, 0, 500), out)
+        // Taglia fine + volume 200 anti-clipping.
+        val loud = Logic.editSegment(shortArrayOf(20000, 20000, 7),
+            Logic.Segment(0, 2), trimEnd = 1, gainPercent = 200f)
+        assertArrayEquals(shortArrayOf(32767, 0, 7), loud)
+        // Sposta prima dell'inizio: clamp a zero, niente crash.
+        val early = Logic.editSegment(base, Logic.Segment(6, 9),
+            shiftFrames = -100)
+        assertEquals(500, early[2].toInt())
+    }
+
     @Test fun tempoPrecisoBarraBianca() {
         assertEquals("0:00.0", Logic.formatPreciseMs(0))
         assertEquals("0:05.4", Logic.formatPreciseMs(5_432))

@@ -10,8 +10,8 @@ android {
         applicationId = "app.zeno.studio"
         minSdk = 26
         targetSdk = 34
-        versionCode = 24
-        versionName = "0.24.0-prova"
+        versionCode = 26
+        versionName = "0.26.0-prova"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     signingConfigs {

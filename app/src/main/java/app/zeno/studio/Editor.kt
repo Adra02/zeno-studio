@@ -740,7 +740,13 @@ fun EditorScreen(
             tick = System.currentTimeMillis()
         }
     }
-    fun deletePendingSegment() {
+    fun deletePendingSegment() =
+        applySegmentEdit(delete = true)
+    // Modifica il pezzo toccato: sposta/taglia/volume/elimina.
+    // Annulla take ripristina com'era (backup prima di ogni modifica).
+    fun applySegmentEdit(delete: Boolean = false, shiftMs: Long = 0L,
+                         trimStartMs: Long = 0L, trimEndMs: Long = 0L,
+                         gainPercent: Float = 100f) {
         val (layer, start, end) = pendingDeleteSegment ?: return
         pendingDeleteSegment = null
         if (engine.recording || recordUiOverride == true) return
@@ -748,7 +754,7 @@ fun EditorScreen(
             message = "${Logic.voiceName(layer)} bloccata 🔒 Pezzo protetto"
             return
         }
-        busy = "Elimino pezzo…"
+        busy = if (delete) "Elimino pezzo…" else "Modifico pezzo…"
         appScope.launch(Dispatchers.IO) { takeSaveMutex.withLock {
             val previous = engine.layers[layer]
             if (previous == null) {
@@ -760,8 +766,13 @@ fun EditorScreen(
             var failure: String? = null
             val updated = try {
                 runCatching { store.stashUndo(project.id, layer, previous) }
-                val cleaned = Logic.deleteSegment(
+                val cleaned = if (delete) Logic.deleteSegment(
                     previous, Logic.Segment(start, end))
+                else Logic.editSegment(previous, Logic.Segment(start, end),
+                    shiftFrames = shiftMs * Logic.SAMPLE_RATE / 1000,
+                    trimStart = trimStartMs * Logic.SAMPLE_RATE / 1000,
+                    trimEnd = trimEndMs * Logic.SAMPLE_RATE / 1000,
+                    gainPercent = gainPercent)
                 if (cleaned.isEmpty()) {
                     store.layerFile(project.id, layer).delete()
                     null
@@ -781,8 +792,11 @@ fun EditorScreen(
                     dataTick++; tick = System.currentTimeMillis()
                 }
                 busy = ""
-                message = if (failure != null) "Pezzo non eliminato: $failure"
-                    else "Pezzo eliminato ✓ Il resto è rimasto"
+                message = when {
+                    failure != null -> "Pezzo non modificato: $failure"
+                    delete -> "Pezzo eliminato ✓ Il resto è rimasto"
+                    else -> "Pezzo modificato ✓ Annulla take per tornare indietro"
+                }
             }
         } }
     }
@@ -937,65 +951,15 @@ fun EditorScreen(
                             }.padding(horizontal = 16.dp, vertical = 11.dp))
                 }
             }
-            // Waveform della voce scelta SEMPRE visibile: in diretta
-            // mentre registri, salvata dopo lo stop.
-            val selectedData = engine.layers[selectedLayer]
-            val selectedSegments = remember(selectedData) {
-                selectedData?.let { Logic.findSegments(it) } ?: emptyList()
-            }
-            val totalFramesStrip = durMs * Logic.SAMPLE_RATE / 1000
-            val stripFrom = (windowStart * totalFramesStrip).toLong()
-            val stripTo = ((windowStart + spanFrac) * totalFramesStrip).toLong()
-            VoiceWaveStrip(
-                name = Logic.voiceName(selectedLayer),
-                peaks = Logic.displayPeaks(
-                    if (engine.recording &&
-                        engine.recordingLayer == selectedLayer) {
-                        val saved = selectedData?.let {
-                            Logic.peaksWindow(it, 160, totalFramesStrip,
-                                stripFrom, stripTo, stereo = false)
-                        } ?: List(160) { 0f }
-                        val live = engine.livePeaks.toList()
-                        List(160) { i ->
-                            val global = windowStart +
-                                (i + 0.5f) / 160f * spanFrac
-                            val liveIdx = (global * live.size).toInt()
-                                .coerceIn(0, max(0, live.size - 1))
-                            maxOf(saved.getOrElse(i) { 0f },
-                                live.getOrElse(liveIdx) { 0f })
-                        }
-                    } else selectedData?.let {
-                        Logic.peaksWindow(it, 160, totalFramesStrip,
-                            stripFrom, stripTo, stereo = false)
-                    } ?: emptyList()),
-                recording = effectiveRecording &&
-                    (engine.recordingLayer == selectedLayer ||
-                        engine.recordingLayer < 0),
-                progress = progress,
-                tick = tick,
-                zoom = zoom,
-                windowStart = windowStart,
-                windowSpan = spanFrac,
-                durationMs = durMs,
-                segments = selectedSegments,
-                locked = engine.mix.layerLock.getOrElse(selectedLayer) { false },
-                posMs = posMs,
-                onSeek = { if (!engine.recording) {
-                    engine.seekMs(((windowStart + it * spanFrac) * durMs).toLong())
-                    tick = System.currentTimeMillis() } },
-                onExpand = { expandedLayer = selectedLayer; tab = 1 },
-                onLock = { toggleLayerLock(selectedLayer) },
-                onTap = { tapVoiceLane(selectedLayer,
-                    windowStart + it * spanFrac, selectedSegments) },
-                onZoomButton = { applyZoom(it) },
-                onZoom = { factor, focus -> applyZoom(factor, focus) },
-            )
+            // Niente striscia voce duplicata in alto: la timeline sta
+            // direttamente sulle lane Voce 1/Voce 2/Beat, piu spazio
+            // vero per testo e voci.
             if (tab == 0) {
                 LyricsPane(lyrics,
                     Modifier.fillMaxWidth().weight(1f).padding(12.dp),
                     expanded = false,
                     onToggleExpanded = { lyricsExpanded = true })
-                Text("Tocca un pezzo voce per eliminarlo. Zoom con −/+ o pizzica. ⛶ testo grande.",
+                Text("Timeline sulle voci: tocca Timeline. ⛶ testo grande.",
                     color = Grey, fontSize = 12.sp,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             } else {
@@ -1043,12 +1007,26 @@ fun EditorScreen(
                             layerData?.let { Logic.findSegments(it) }
                                 ?: emptyList()
                         }
-                        val lanePeaks = remember(layerData, winFrom, winTo) {
+                        val savedLanePeaks = remember(layerData, winFrom, winTo) {
                             Logic.displayPeaks(layerData?.let {
                                 Logic.peaksWindow(it, 160, totalFramesTl,
                                     winFrom, winTo, stereo = false)
-                            } ?: emptyList())
+                            } ?: List(160) { 0f })
                         }
+                        // Waveform live direttamente sulla lane in REC:
+                        // niente striscia duplicata sopra.
+                        val lanePeaks = if (engine.recording &&
+                            engine.recordingLayer == layer) {
+                            val live = engine.livePeaks.toList()
+                            Logic.displayPeaks(List(160) { i ->
+                                val global = windowStart +
+                                    (i + 0.5f) / 160f * spanFrac
+                                val liveIdx = (global * live.size).toInt()
+                                    .coerceIn(0, max(0, live.size - 1))
+                                maxOf(savedLanePeaks.getOrElse(i) { 0f },
+                                    live.getOrElse(liveIdx) { 0f })
+                            })
+                        } else savedLanePeaks
                         LaneRow(
                             name = Logic.voiceName(layer),
                             peaks = lanePeaks,
@@ -1265,8 +1243,8 @@ fun EditorScreen(
                 color = Grey, fontSize = 11.sp,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
-            // Niente barra livello rossa: la voce si vede già nella
-            // waveform sempre visibile qui sopra, anche in diretta.
+            // Niente barra livello rossa: la voce si vede nella
+            // waveform della sua lane Timeline, anche in diretta.
             }
 
             // Barra bassa: monitor, conto, record, play, inizio, export
@@ -1394,34 +1372,68 @@ fun EditorScreen(
     }
 
     pendingDeleteSegment?.let { (layer, start, end) ->
+        // Menu pezzo: semplice e intuitivo. Sposta, taglia inizio/fine,
+        // volume pezzo, elimina, annulla. Applica salva (annullabile).
+        var shiftMs by remember(layer, start, end) { mutableLongStateOf(0L) }
+        var trimStartMs by remember(layer, start, end) { mutableLongStateOf(0L) }
+        var trimEndMs by remember(layer, start, end) { mutableLongStateOf(0L) }
+        var pieceVol by remember(layer, start, end) { mutableFloatStateOf(100f) }
+        val durMsPiece = (end - start) * 1000 / Logic.SAMPLE_RATE
         AlertDialog(
             onDismissRequest = { pendingDeleteSegment = null },
             containerColor = Panel,
-            title = { Text("Elimina questo pezzo?", color = Color.White) },
+            title = { Text("Modifica pezzo", color = Color.White) },
             text = {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         "${Logic.voiceName(layer)} · " +
                             "${fmtMs(start * 1000 / Logic.SAMPLE_RATE)} – " +
-                            "${fmtMs(end * 1000 / Logic.SAMPLE_RATE)}\n" +
-                            "Elimini solo questo pezzo, il resto resta.",
+                            "${fmtMs(end * 1000 / Logic.SAMPLE_RATE)}",
                         color = Grey,
                     )
-                    TextButton(onClick = {
-                        pendingDeleteSegment = null
-                        engine.pause()
-                        engine.seekMs(start * 1000 / Logic.SAMPLE_RATE)
-                        tick = System.currentTimeMillis()
-                    }) {
-                        Text("Vai a questo pezzo", color = Blue,
-                            fontWeight = FontWeight.Bold)
+                    Text("Sposta: ${if (shiftMs >= 0) "+" else ""}${shiftMs} ms",
+                        color = Color.White, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(-1000L to "-1s", -100L to "-0,1s",
+                            100L to "+0,1s", 1000L to "+1s").forEach { (d, label) ->
+                            SmallBtn(label) { shiftMs += d }
+                        }
+                    }
+                    Text("Taglia inizio: ${trimStartMs} ms · fine: ${trimEndMs} ms",
+                        color = Color.White, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SmallBtn("Inizio +0,1s") {
+                            trimStartMs = (trimStartMs + 100)
+                                .coerceAtMost((durMsPiece - trimEndMs - 100)
+                                    .coerceAtLeast(0L)) }
+                        SmallBtn("Inizio -0,1s") {
+                            trimStartMs = (trimStartMs - 100).coerceAtLeast(0L) }
+                        SmallBtn("Fine +0,1s") {
+                            trimEndMs = (trimEndMs + 100)
+                                .coerceAtMost((durMsPiece - trimStartMs - 100)
+                                    .coerceAtLeast(0L)) }
+                        SmallBtn("Fine -0,1s") {
+                            trimEndMs = (trimEndMs - 100).coerceAtLeast(0L) }
+                    }
+                    MixSlider("Volume pezzo", pieceVol) { pieceVol = it }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SmallBtn("▶ Vai al pezzo") {
+                            pendingDeleteSegment = null
+                            engine.pause()
+                            engine.seekMs(start * 1000 / Logic.SAMPLE_RATE)
+                            tick = System.currentTimeMillis()
+                        }
+                        SmallBtn("🗑 Elimina pezzo") { deletePendingSegment() }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { deletePendingSegment() }) {
-                    Text("Elimina pezzo", color = Red,
-                        fontWeight = FontWeight.Bold)
+                TextButton(onClick = {
+                    applySegmentEdit(shiftMs = shiftMs,
+                        trimStartMs = trimStartMs, trimEndMs = trimEndMs,
+                        gainPercent = pieceVol)
+                }) {
+                    Text("Applica", color = Blue, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -1578,153 +1590,6 @@ private fun TimeRuler(posMs: Long, durationMs: Long,
                         tw + 10f * density, 16f * density))
                 drawContext.canvas.nativeCanvas.drawText(
                     label, lx + 5f * density, 22f * density, bold)
-            }
-        }
-    }
-}
-
-@Composable
-private fun VoiceWaveStrip(name: String, peaks: List<Float>,
-                           recording: Boolean, progress: Float, tick: Long,
-                           zoom: Float = 1f, windowStart: Float = 0f,
-                           windowSpan: Float = 1f, durationMs: Long = 0L,
-                           segments: List<Logic.Segment> = emptyList(),
-                           locked: Boolean = false,
-                           posMs: Long = 0L,
-                           onSeek: ((Float) -> Unit)? = null,
-                           onExpand: (() -> Unit)? = null,
-                           onLock: (() -> Unit)? = null,
-                           onTap: ((Float) -> Unit)? = null,
-                           onZoomButton: ((Float) -> Unit)? = null,
-                           onZoom: ((Float, Float) -> Unit)? = null) {
-    @Suppress("UNUSED_EXPRESSION") tick
-    val density = LocalDensity.current.density
-    val lastTransformAt = remember { mutableLongStateOf(0L) }
-    val currentOnTap by rememberUpdatedState(onTap)
-    val currentOnZoom by rememberUpdatedState(onZoom)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
-        .clip(RoundedCornerShape(12.dp))
-        .background(if (locked) Color(0xFF1B2410) else Panel)
-        .padding(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(if (recording) "● $name — la tua voce" else name,
-                color = if (recording) Red else Color.White, fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold, maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f))
-            Text("⛶ Espandi", color = Color.Black, fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.clip(RoundedCornerShape(50))
-                    .background(Lime)
-                    .semantics {
-                        contentDescription = "Espandi $name a tutto schermo"
-                        role = Role.Button
-                    }
-                    .clickable { onExpand?.invoke() }
-                    .padding(horizontal = 12.dp, vertical = 9.dp))
-            Text(if (locked) "🔒" else "🔓", fontSize = 15.sp,
-                modifier = Modifier.clip(CircleShape).background(Panel2)
-                    .semantics {
-                        contentDescription = if (locked)
-                            "Sblocca $name" else "Blocca $name"
-                        role = Role.Button
-                    }
-                    .clickable { onLock?.invoke() }
-                    .padding(horizontal = 11.dp, vertical = 8.dp))
-            Text("− Zoom", color = Color.White, fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.clip(RoundedCornerShape(50))
-                    .background(Panel2)
-                    .semantics {
-                        contentDescription = "Rimpicciolisci timeline"
-                        role = Role.Button
-                    }
-                    .clickable { onZoomButton?.invoke(0.5f) }
-                    .padding(horizontal = 12.dp, vertical = 9.dp))
-            Text("${"%.1f".format(zoom)}x", color = Lime, fontSize = 12.sp,
-                fontWeight = FontWeight.Bold)
-            Text("+ Zoom", color = Color.White, fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.clip(RoundedCornerShape(50))
-                    .background(Panel2)
-                    .semantics {
-                        contentDescription = "Ingrandisci timeline"
-                        role = Role.Button
-                    }
-                    .clickable { onZoomButton?.invoke(2f) }
-                    .padding(horizontal = 12.dp, vertical = 9.dp))
-        }
-        Text("Trascina la barra bianca sul tempo · tocca un pezzo per eliminarlo · pizzica zoom",
-            color = Grey, fontSize = 11.sp,
-            modifier = Modifier.padding(vertical = 3.dp))
-        TimeRuler(posMs, durationMs, windowStart, windowSpan, onSeek)
-        Box(Modifier.fillMaxWidth().height(76.dp)
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    if (System.currentTimeMillis() -
-                        lastTransformAt.longValue < 350) return@detectTapGestures
-                    currentOnTap?.invoke(
-                        (offset.x / size.width).coerceIn(0f, 1f))
-                }
-            }
-            .pointerInput(Unit) {
-                detectTransformGestures { centroid, _, zoomChange, _ ->
-                    lastTransformAt.longValue = System.currentTimeMillis()
-                    if (zoomChange > 1.02f || zoomChange < 0.98f) {
-                        currentOnZoom?.invoke(zoomChange,
-                            (centroid.x / size.width).coerceIn(0f, 1f))
-                    }
-                }
-            }) {
-            Canvas(Modifier.fillMaxSize()) {
-                val midY = size.height / 2
-                if (durationMs > 0) {
-                    val totalF = durationMs * Logic.SAMPLE_RATE / 1000f
-                    val paint = android.graphics.Paint().apply {
-                        color = android.graphics.Color.rgb(183, 240, 74)
-                        textSize = 10f * density
-                        isAntiAlias = true
-                    }
-                    segments.forEach { seg ->
-                        val a = ((seg.start / totalF) - windowStart) / windowSpan
-                        val b = ((seg.end / totalF) - windowStart) / windowSpan
-                        if (b > 0f && a < 1f) {
-                            val x0 = a.coerceIn(0f, 1f) * size.width
-                            val x1 = b.coerceIn(0f, 1f) * size.width
-                            drawRect(Lime.copy(alpha = 0.16f), Offset(x0, 0f),
-                                androidx.compose.ui.geometry.Size(
-                                    max(3f, x1 - x0), size.height))
-                            drawLine(Lime, Offset(x0, 0f),
-                                Offset(x0, size.height), 2.5f)
-                            drawLine(Lime, Offset(x1, 0f),
-                                Offset(x1, size.height), 2.5f)
-                            drawContext.canvas.nativeCanvas.drawText(
-                                fmtMs(seg.start * 1000 / Logic.SAMPLE_RATE),
-                                (x0 + 3f).coerceAtMost(size.width - 42f * density),
-                                14f * density, paint)
-                        }
-                    }
-                }
-                if (peaks.isEmpty() || peaks.all { it <= 0f }) {
-                    drawLine(Grey.copy(alpha = 0.5f), Offset(0f, midY),
-                        Offset(size.width, midY), 2f)
-                } else {
-                    val step = size.width / peaks.size
-                    peaks.forEachIndexed { i, peak ->
-                        val h = max(2f, peak.coerceIn(0f, 1f) * size.height)
-                        drawLine(Lime,
-                            Offset(i * step + step / 2, midY - h / 2),
-                            Offset(i * step + step / 2, midY + h / 2),
-                            max(1.5f, step * 0.6f))
-                    }
-                }
-                val px = (progress - windowStart) / windowSpan
-                if (px in 0f..1f) {
-                    val x = px * size.width
-                    drawLine(Color.White, Offset(x, 0f),
-                        Offset(x, size.height), 3.5f)
-                }
             }
         }
     }

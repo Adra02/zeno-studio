@@ -348,6 +348,37 @@ object Logic {
     }
 
     /**
+     * Modifica UN pezzo: sposta (shiftFrames), taglia inizio/fine
+     * (trimStart/trimEnd frame tolti dai bordi) e volume pezzo
+     * (gainPercent 0-200, anti-clipping). Il resto resta al suo posto;
+     * il pezzo spostato sovrascrive dove arriva, come un punch-in.
+     */
+    fun editSegment(samples: ShortArray, segment: Segment,
+                    shiftFrames: Long = 0L, trimStart: Long = 0L,
+                    trimEnd: Long = 0L, gainPercent: Float = 100f): ShortArray {
+        if (samples.isEmpty()) return samples
+        val from = segment.start.coerceIn(0L, samples.size.toLong())
+        val to = segment.end.coerceIn(from, samples.size.toLong())
+        val keepFrom = (from + trimStart.coerceAtLeast(0L)).coerceAtMost(to)
+        val keepTo = (to - trimEnd.coerceAtLeast(0L)).coerceAtLeast(keepFrom)
+        val piece = samples.copyOfRange(keepFrom.toInt(), keepTo.toInt())
+        val gain = gainPercent.coerceIn(0f, 200f) / 100f
+        if (gain != 1f) for (i in piece.indices)
+            piece[i] = (piece[i] * gain).toInt()
+                .coerceIn(-32768, 32767).toShort()
+        var out = deleteSegment(samples, Segment(from, to))
+        val dest = (keepFrom + shiftFrames).coerceAtLeast(0L)
+        if (piece.isNotEmpty()) {
+            val needed = dest + piece.size
+            if (needed > out.size) out = out.copyOf(needed.toInt())
+            piece.copyInto(out, dest.toInt())
+        }
+        var end = out.size
+        while (end > 0 && out[end - 1].toInt() == 0) end--
+        return if (end == out.size) out else out.copyOf(end)
+    }
+
+    /**
      * Picchi voce per lo schermo: una voce registrata piano dal microfono
      * del telefono deve comunque vedersi. Solo display, audio intatto.
      */
