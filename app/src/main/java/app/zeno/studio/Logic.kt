@@ -11,6 +11,12 @@ object Logic {
     const val LAYERS = 8 // massimo voci: Voce 1, Voce 2, ... aggiunte da Alessandro
     const val DEFAULT_VOICES = 2
     fun voiceName(index: Int) = "Voce ${index + 1}"
+
+    /** Tempo preciso m:ss.d per la barra bianca sulla timeline. */
+    fun formatPreciseMs(ms: Long): String {
+        val t = ms.coerceAtLeast(0L)
+        return "%d:%02d.%d".format(t / 60000, (t / 1000) % 60, (t % 1000) / 100)
+    }
     enum class ImportKind { TEXT, AUDIO, UNKNOWN }
 
     private val AUDIO_EXT = listOf(

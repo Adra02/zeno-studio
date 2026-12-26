@@ -141,6 +141,8 @@ fun EditorScreen(
     var zoom by remember { mutableFloatStateOf(1f) }
     var windowStart by remember { mutableFloatStateOf(0f) }
     var lyricsExpanded by remember { mutableStateOf(false) }
+    var volumesOpen by remember { mutableStateOf(false) } // chiuso: spazio alle voci
+    var expandedLayer by remember { mutableIntStateOf(-1) }
     // Feedback record immediato al dito: la UI cambia subito, motore
     // e salvataggio seguono in background senza attesa percepita.
     var recordUiOverride by remember { mutableStateOf<Boolean?>(null) }
@@ -977,6 +979,11 @@ fun EditorScreen(
                 durationMs = durMs,
                 segments = selectedSegments,
                 locked = engine.mix.layerLock.getOrElse(selectedLayer) { false },
+                posMs = posMs,
+                onSeek = { if (!engine.recording) {
+                    engine.seekMs(((windowStart + it * spanFrac) * durMs).toLong())
+                    tick = System.currentTimeMillis() } },
+                onExpand = { expandedLayer = selectedLayer; tab = 1 },
                 onLock = { toggleLayerLock(selectedLayer) },
                 onTap = { tapVoiceLane(selectedLayer,
                     windowStart + it * spanFrac, selectedSegments) },
@@ -1028,6 +1035,7 @@ fun EditorScreen(
                     val winFrom = (windowStart * totalFramesTl).toLong()
                     val winTo = ((windowStart + spanFrac) * totalFramesTl).toLong()
                     for (layer in 0 until voiceCount) {
+                        if (expandedLayer >= 0 && layer != expandedLayer) continue
                         val layerData = engine.layers[layer]
                         // In cache: niente scan dell'intero layer a ogni
                         // ricomposizione (tick, slider, zoom) = niente lag.
@@ -1050,7 +1058,13 @@ fun EditorScreen(
                             locked = engine.mix.layerLock.getOrElse(layer) { false },
                             progress = progress,
                             windowStart = windowStart, windowSpan = spanFrac,
-                            durationMs = durMs,
+                            durationMs = durMs, posMs = posMs,
+                            expanded = expandedLayer == layer,
+                            onExpand = {
+                                expandedLayer =
+                                    if (expandedLayer == layer) -1 else layer
+                                if (expandedLayer >= 0) selectLayer(layer)
+                            },
                             segments = laneSegments,
                             onSelect = { if (!engine.recording) selectLayer(layer) },
                             onTap = { tapVoiceLane(layer,
@@ -1090,7 +1104,7 @@ fun EditorScreen(
                         isBeat = true,
                         progress = progress,
                         windowStart = windowStart, windowSpan = spanFrac,
-                        durationMs = durMs,
+                        durationMs = durMs, posMs = posMs,
                         onSelect = {},
                         onSeek = { if (!engine.recording) {
                             engine.seekMs(((windowStart + it * spanFrac) * durMs).toLong())
@@ -1101,6 +1115,22 @@ fun EditorScreen(
                             dataTick++; autosave()
                         },
                     )
+                    if (expandedLayer >= 0) {
+                        Text("${Logic.voiceName(expandedLayer)} espansa: " +
+                            "trascina la barra bianca, zoom, tocca un " +
+                            "pezzo per eliminarlo, blocca/sblocca, solo/mute.",
+                            color = Grey, fontSize = 12.sp,
+                            modifier = Modifier.padding(vertical = 4.dp))
+                        MixSlider("Volume ${Logic.voiceName(expandedLayer)}",
+                            layerVol) {
+                            if (!engine.mix.layerLock
+                                    .getOrElse(expandedLayer) { false }) {
+                                layerVol = it
+                                engine.mix.layerVol[expandedLayer] = it
+                                autosave()
+                            }
+                        }
+                    }
                     Row(Modifier.padding(vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SmallBtn("Elimina take") {
@@ -1174,8 +1204,26 @@ fun EditorScreen(
             }
 
             // Mix: solo volumi. Beat, layer scelto, monitor pulito.
-            if (!compact && tab == 1) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(14.dp)).background(Panel).padding(12.dp)) {
+            if (tab == 1) Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(14.dp)).background(Panel).padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Volumi beat · voce · monitor", color = Color.White,
+                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f))
+                    Text(if (volumesOpen) "Chiudi ▾" else "Apri ▸",
+                        color = Color.Black, fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clip(RoundedCornerShape(50))
+                            .background(Blue)
+                            .semantics {
+                                contentDescription = if (volumesOpen)
+                                    "Chiudi volumi" else "Apri volumi"
+                                role = Role.Button
+                            }
+                            .clickable { volumesOpen = !volumesOpen }
+                            .padding(horizontal = 16.dp, vertical = 10.dp))
+                }
+                if (volumesOpen) {
                 MixSlider("Volume beat", beatVol) {
                     beatVol = it; engine.mix.beatVol = it; autosave()
                 }
@@ -1188,6 +1236,7 @@ fun EditorScreen(
                 }
                 MixSlider("Monitor cuffie", monitorVol) {
                     monitorVol = it; engine.mix.monitorVol = it; autosave()
+                }
                 }
             }
 
@@ -1318,7 +1367,7 @@ fun EditorScreen(
                             }
                         }.padding(horizontal = 16.dp, vertical = 14.dp))
                 Button(
-                    modifier = Modifier.height(52.dp).width(82.dp),
+                    modifier = Modifier.height(52.dp).width(84.dp),
                     onClick = {
                         when {
                             engine.recording ->
@@ -1331,7 +1380,7 @@ fun EditorScreen(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.Black),
-                ) { Text("Esporta", fontSize = 13.sp, maxLines = 1) }
+                ) { Text("Esporta", fontSize = 12.sp, maxLines = 1, softWrap = false) }
             }
         }
 
@@ -1449,6 +1498,91 @@ private fun copyExportTo(
 }
 
 
+
+/** Minutaggio preciso sopra ogni voce/beat: tacche + tempo esatto
+ *  sulla barra bianca. Trascina la barra bianca col dito (o tocca il
+ *  righello) per scegliere il punto preciso; segue lo zoom. */
+@Composable
+private fun TimeRuler(posMs: Long, durationMs: Long,
+                      windowStart: Float, windowSpan: Float,
+                      onSeek: ((Float) -> Unit)?) {
+    val density = LocalDensity.current.density
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    Box(Modifier.fillMaxWidth().height(28.dp)
+        .semantics { contentDescription =
+            "Tempo ${Logic.formatPreciseMs(posMs)}: trascina la barra bianca" }
+        .pointerInput(Unit) {
+            detectTapGestures { offset ->
+                currentOnSeek?.invoke(
+                    (offset.x / size.width).coerceIn(0f, 1f))
+            }
+        }
+        .pointerInput(Unit) {
+            detectDragGestures(
+                onDragStart = { offset ->
+                    currentOnSeek?.invoke(
+                        (offset.x / size.width).coerceIn(0f, 1f))
+                },
+                onDrag = { change, _ ->
+                    change.consume()
+                    currentOnSeek?.invoke(
+                        (change.position.x / size.width).coerceIn(0f, 1f))
+                },
+            )
+        }) {
+        Canvas(Modifier.fillMaxSize()) {
+            if (durationMs <= 0) return@Canvas
+            val winMs = durationMs * windowSpan
+            val stepMs = when {
+                winMs <= 8_000 -> 1_000L
+                winMs <= 30_000 -> 5_000L
+                winMs <= 120_000 -> 10_000L
+                else -> 30_000L
+            }
+            val startMs = (durationMs * windowStart).toLong()
+            val paint = android.graphics.Paint().apply {
+                color = android.graphics.Color.rgb(210, 210, 215)
+                textSize = 11f * density; isAntiAlias = true
+            }
+            var t = (startMs / stepMs) * stepMs
+            while (t <= startMs + winMs) {
+                val frac = (t - startMs).toFloat() / winMs
+                if (frac in 0f..1f) {
+                    val x = frac * size.width
+                    drawLine(Grey.copy(alpha = 0.7f), Offset(x, 0f),
+                        Offset(x, 9f), 1.5f)
+                    drawContext.canvas.nativeCanvas.drawText(
+                        fmtMs(t),
+                        (x + 3f).coerceAtMost(size.width - 44f * density),
+                        size.height - 3f, paint)
+                }
+                t += stepMs
+            }
+            // Barra bianca + tempo preciso (decimi) ben visibile.
+            val px = ((posMs.toFloat() / durationMs) - windowStart) / windowSpan
+            if (px in 0f..1f) {
+                val x = px * size.width
+                drawLine(Color.White, Offset(x, 0f),
+                    Offset(x, size.height), 3f)
+                val label = Logic.formatPreciseMs(posMs)
+                val bold = android.graphics.Paint().apply {
+                    color = android.graphics.Color.BLACK
+                    textSize = 12f * density; isAntiAlias = true
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                }
+                val tw = bold.measureText(label)
+                val lx = (x - tw / 2 - 5f * density)
+                    .coerceIn(0f, max(0f, size.width - tw - 10f * density))
+                drawRect(Color.White, Offset(lx, 10f * density),
+                    androidx.compose.ui.geometry.Size(
+                        tw + 10f * density, 16f * density))
+                drawContext.canvas.nativeCanvas.drawText(
+                    label, lx + 5f * density, 22f * density, bold)
+            }
+        }
+    }
+}
+
 @Composable
 private fun VoiceWaveStrip(name: String, peaks: List<Float>,
                            recording: Boolean, progress: Float, tick: Long,
@@ -1456,6 +1590,9 @@ private fun VoiceWaveStrip(name: String, peaks: List<Float>,
                            windowSpan: Float = 1f, durationMs: Long = 0L,
                            segments: List<Logic.Segment> = emptyList(),
                            locked: Boolean = false,
+                           posMs: Long = 0L,
+                           onSeek: ((Float) -> Unit)? = null,
+                           onExpand: (() -> Unit)? = null,
                            onLock: (() -> Unit)? = null,
                            onTap: ((Float) -> Unit)? = null,
                            onZoomButton: ((Float) -> Unit)? = null,
@@ -1476,6 +1613,16 @@ private fun VoiceWaveStrip(name: String, peaks: List<Float>,
                 fontWeight = FontWeight.SemiBold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f))
+            Text("⛶ Espandi", color = Color.Black, fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(50))
+                    .background(Lime)
+                    .semantics {
+                        contentDescription = "Espandi $name a tutto schermo"
+                        role = Role.Button
+                    }
+                    .clickable { onExpand?.invoke() }
+                    .padding(horizontal = 12.dp, vertical = 9.dp))
             Text(if (locked) "🔒" else "🔓", fontSize = 15.sp,
                 modifier = Modifier.clip(CircleShape).background(Panel2)
                     .semantics {
@@ -1508,9 +1655,10 @@ private fun VoiceWaveStrip(name: String, peaks: List<Float>,
                     .clickable { onZoomButton?.invoke(2f) }
                     .padding(horizontal = 12.dp, vertical = 9.dp))
         }
-        Text("Tocca un pezzo per eliminarlo · pizzica per zoom",
+        Text("Trascina la barra bianca sul tempo · tocca un pezzo per eliminarlo · pizzica zoom",
             color = Grey, fontSize = 11.sp,
             modifier = Modifier.padding(vertical = 3.dp))
+        TimeRuler(posMs, durationMs, windowStart, windowSpan, onSeek)
         Box(Modifier.fillMaxWidth().height(76.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
@@ -1575,7 +1723,7 @@ private fun VoiceWaveStrip(name: String, peaks: List<Float>,
                 if (px in 0f..1f) {
                     val x = px * size.width
                     drawLine(Color.White, Offset(x, 0f),
-                        Offset(x, size.height), 2.5f)
+                        Offset(x, size.height), 3.5f)
                 }
             }
         }
@@ -1658,7 +1806,9 @@ fun LaneRow(
     onSelect: () -> Unit, onSeek: (Float) -> Unit, onMute: () -> Unit,
     onTap: ((Float) -> Unit)? = null,
     windowStart: Float = 0f, windowSpan: Float = 1f,
-    durationMs: Long = 0L,
+    durationMs: Long = 0L, posMs: Long = 0L,
+    expanded: Boolean = false,
+    onExpand: (() -> Unit)? = null,
     segments: List<Logic.Segment> = emptyList(),
     onZoom: ((Float, Float) -> Unit)? = null,
     onLock: (() -> Unit)? = null,
@@ -1681,7 +1831,7 @@ fun LaneRow(
                 fontWeight = FontWeight.SemiBold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (!isBeat) {
-                Text(if (locked) "🔒 Bloccata" else "🔓 Blocca",
+                Text(if (locked) "🔒" else "🔓 Blocca",
                     color = if (locked) Lime else Grey, fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clip(RoundedCornerShape(50))
@@ -1705,41 +1855,24 @@ fun LaneRow(
                     modifier = Modifier.clickable { onMute() }
                         .padding(horizontal = 12.dp, vertical = 9.dp))
             }
-        }
-        // Tempo sopra la casella: tacche e secondi del punto esatto,
-        // seguono lo zoom (finestra visibile).
-        if (durationMs > 0) {
-            Canvas(Modifier.fillMaxWidth().height(18.dp)) {
-                val winMs = durationMs * windowSpan
-                val stepSec = when {
-                    winMs <= 12_000 -> 1L
-                    winMs <= 40_000 -> 5L
-                    winMs <= 150_000 -> 10L
-                    else -> 30L
-                }
-                val startMs = (durationMs * windowStart).toLong()
-                val paint = android.graphics.Paint().apply {
-                    color = android.graphics.Color.rgb(154, 154, 160)
-                    textSize = 11f * density
-                    isAntiAlias = true
-                }
-                var sec = (startMs / 1000 / stepSec) * stepSec
-                while (sec * 1000 <= startMs + winMs) {
-                    val frac = (sec * 1000 - startMs).toFloat() / winMs
-                    if (frac in 0f..1f) {
-                        val x = frac * size.width
-                        drawLine(Grey.copy(alpha = 0.6f), Offset(x, 0f),
-                            Offset(x, 8f), 1.5f)
-                        drawContext.canvas.nativeCanvas.drawText(
-                            fmtMs(sec * 1000),
-                            (x + 3f).coerceAtMost(size.width - 42f * density),
-                            size.height - 2f, paint)
+            if (!isBeat) Text(if (expanded) "✓ Riduci" else "⛶ Espandi",
+                color = Color.Black, fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(50))
+                    .background(Lime)
+                    .semantics {
+                        contentDescription = if (expanded)
+                            "Riduci $name" else "Espandi $name"
+                        role = Role.Button
                     }
-                    sec += stepSec
-                }
-            }
+                    .clickable { onExpand?.invoke() }
+                    .padding(horizontal = 12.dp, vertical = 9.dp))
         }
-        Box(Modifier.fillMaxWidth().height(84.dp)
+        // Minutaggio preciso sopra la casella, barra bianca muovibile.
+        TimeRuler(posMs, durationMs, windowStart, windowSpan) { f ->
+            currentOnSeek(f)
+        }
+        Box(Modifier.fillMaxWidth().height(if (expanded) 210.dp else 84.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     if (System.currentTimeMillis() -
@@ -1757,11 +1890,30 @@ fun LaneRow(
                         (zoomChange > 1.02f || zoomChange < 0.98f)) {
                         zoomCb(zoomChange,
                             (centroid.x / size.width).coerceIn(0f, 1f))
-                    } else if (pan.x != 0f && !locked) {
+                    } else if (pan.x != 0f) {
                         currentOnSeek(
                             (centroid.x / size.width).coerceIn(0f, 1f))
                     }
                 }
+            }
+            .pointerInput(Unit) {
+                // Trascina la barra bianca col dito sul punto preciso.
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        lastTransformAt.longValue =
+                            System.currentTimeMillis()
+                        currentOnSeek(
+                            (offset.x / size.width).coerceIn(0f, 1f))
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        lastTransformAt.longValue =
+                            System.currentTimeMillis()
+                        currentOnSeek(
+                            (change.position.x / size.width)
+                                .coerceIn(0f, 1f))
+                    },
+                )
             }) {
             Canvas(Modifier.fillMaxSize()) {
                 val midY = size.height / 2
@@ -1815,7 +1967,7 @@ fun LaneRow(
                 if (px in 0f..1f) {
                     val x = px * size.width
                     drawLine(Color.White, Offset(x, 0f),
-                        Offset(x, size.height), 2.5f)
+                        Offset(x, size.height), 3.5f)
                 }
             }
         }

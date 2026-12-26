@@ -394,4 +394,11 @@ class LogicTest {
         assertEquals(0, Logic.takePeak(ShortArray(4800)))
         assertTrue(Logic.takePeak(base) > 0)
     }
+
+    @Test fun tempoPrecisoBarraBianca() {
+        assertEquals("0:00.0", Logic.formatPreciseMs(0))
+        assertEquals("0:05.4", Logic.formatPreciseMs(5_432))
+        assertEquals("3:55.0", Logic.formatPreciseMs(235_000))
+        assertEquals("0:00.0", Logic.formatPreciseMs(-500))
+    }
 }
