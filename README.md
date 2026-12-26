@@ -46,7 +46,7 @@ Nessun account. Rete solo per l'aggiornamento automatico GitHub.
   latenza monitor reale, allineamento punch-in, velocità export MP3.
   Senza quella prova l'app **non è pronta** e non va consegnata come tale.
 
-## Audit 0.31.0-prova (vc8)
+## Audit 0.8.0-prova (vc8)
 
 Correzioni da audit severo sul codice: race take/import/progetto nuovo,
 indietro durante caricamento, seek waveform, rifai allineato, vecchio
@@ -56,14 +56,14 @@ Verifica locale: logica pura compilata ed eseguita (harness), file
 non-Compose compilati contro android.jar; Gradle/Compose e telefono
 vero restano da verificare in CI/sul Mi 10 Pro.
 
-## Firma stabile 0.31.0-prova (vc9)
+## Firma stabile 0.9.0-prova (vc9)
 
 Debug e release firmati con `ci/debug.keystore`, la stessa chiave stabile
 di ZENO (certificato SHA-256
 `a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f`).
 La CI verifica il certificato con apksigner e fallisce se cambia.
 Le build precedenti (chiave temporanea del runner GitHub) non si
-aggiornano sopra: disinstallare la vecchia versione (allora Zeno Zeno REC) una sola
+aggiornano sopra: disinstallare la vecchia versione (allora Zeno Baby Studio) una sola
 volta, poi gli aggiornamenti futuri si installano sopra senza perdere dati.
 
 ## Build
@@ -76,18 +76,18 @@ TLS Java verso dl.google.com/plugins.gradle.org, quindi Gradle non
 risolve i plugin in locale (dettaglio nel report); in CI la rete è libera.
 
 
-0.31.0-prova: aggiornamento automatico GitHub, apre sul Testo, waveform voce sempre visibile/in diretta, Voce 1/Voce 2 + Aggiungi voce (max 8).
+0.10.0-prova: aggiornamento automatico GitHub, apre sul Testo, waveform voce sempre visibile/in diretta, Voce 1/Voce 2 + Aggiungi voce (max 8).
 
-0.31.0-prova: niente Pezzi/Barra/4 barre/Sezione; timeline manuale
+0.11.0-prova: niente Pezzi/Barra/4 barre/Sezione; timeline manuale
 beat + Voce 1/Voce 2 scorribile al punto preciso, registra/stop/rifai tu.
-0.31.0-prova: eliminata la barra rossa livello in registrazione;
+0.12.0-prova: eliminata la barra rossa livello in registrazione;
 waveform voce sempre visibile in lime, anche in diretta.
 
-0.31.0-prova: testo importato scorribile e non modificabile, grande e chiaro.
+0.14.0-prova: testo importato scorribile e non modificabile, grande e chiaro.
 
-0.31.0-prova: fix testo da ZENO perso (beat presente, placeholder vuoto): classificazione testo/beat separata, EXTRA_TEXT e testo.txt uniti tenendo la copia piu completa, lettura testo con secondo tentativo, import che fallisce a voce alta se il testo dichiarato non arriva, salvataggio vuoto che non azzera lyrics.txt, estrazione intent con ripieghi.
+0.15.0-prova: fix testo da ZENO perso (beat presente, placeholder vuoto): classificazione testo/beat separata, EXTRA_TEXT e testo.txt uniti tenendo la copia piu completa, lettura testo con secondo tentativo, import che fallisce a voce alta se il testo dichiarato non arriva, salvataggio vuoto che non azzera lyrics.txt, estrazione intent con ripieghi.
 
-0.31.0-prova (vc22): audit maniacale completo. Import: reimportare lo
+0.22.0-prova (vc22): audit maniacale completo. Import: reimportare lo
 stesso progetto da ZENO ricarica editor/testo/beat a schermo, beat
 senza estensione non scartato, primo beat vince, zip con .txt vuoto
 non chiude la ricerca, accenti UTF-8/UTF-16/Windows-1252. Registra:
@@ -118,7 +118,7 @@ compileSdk 35 in CI), 26/26 unit test JVM eseguiti (MP3 vero incluso),
 simulazione import testo+beat/punch/segmento/export OK. Gradle daemon
 bloccato nella VM: APK vero solo da CI/telefono.
 
-0.31.0-prova (vc29): integrazione selettiva revisione ChatGPT del
+0.29.0-prova (vc29): integrazione selettiva revisione ChatGPT del
 codice 0.26. Presi: WAV beat PCM 8/16/24/32-bit/float e multicanale,
 limiti memoria decode, WAV voce rigoroso, scritture atomiche, pan per
 voce, limiter morbido solo bus mix/export, clip dividi/duplica,
@@ -130,7 +130,7 @@ wrapper Gradle non ufficiale e shim JAR. Package, firma, dati e
 aggiornamento automatico restano quelli 0.26; testo vuoto non azzera
 mai lyrics.txt. Niente plugin/Auto-Tune.
 
-0.31.0-prova (vc30): in Timeline "Copia tutta Voce 1 → Voce 2"
+0.30.0-prova (vc30): in Timeline "Copia tutta Voce 1 → Voce 2"
 (doppia completa allo stesso punto, conferma se Voce 2 è occupata,
 annullabile); Esporta per FL Studio ZIP con stem WAV puliti e
 allineati dall'inizio (beat stereo, voci mono stessa lunghezza),
@@ -142,3 +142,11 @@ manifest, messaggi aggiornamento/backup, scheda FL Studio). Package
 `app.zeno.studio`, firma stabile e dati/progetti invariati: si aggiorna
 sopra senza disinstallare. Backup nuovi con marker `zeno-rec-backup.txt`;
 i backup vecchi (`zeno-baby-studio-backup.txt`) restano ripristinabili.
+
+0.32.0-prova (vc32): nuova copertina/icona **Zeno REC** approvata da
+Alessandro (Z argento + microfono, nero/lime, fatta da ChatGPT)
+integrata come ic_launcher e ic_launcher_round in tutte le densità
+(mdpi 48, hdpi 72, xhdpi 96, xxhdpi 144, xxxhdpi 192; round con
+maschera circolare e leggero rientro per non tagliare l'onda).
+Sorgente in `branding/zeno-rec-icon.png`. Package, firma stabile e
+dati/progetti invariati: si aggiorna sopra senza disinstallare.
