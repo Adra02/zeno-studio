@@ -17,17 +17,15 @@ jobs:
           rm -rf /tmp/extract
           mkdir -p /tmp/extract
           unzip -q zeno-studio-separata-sorgente.zip -d /tmp/extract
-          echo "Contenuto ZIP:"
-          find /tmp/extract -maxdepth 3 -type f | sort | head -100
-          if [ -f /tmp/extract/app/build.gradle ]; then
+          if [ -f /tmp/extract/app/build.gradle.kts ]; then
             SRC=/tmp/extract
           else
-            SRC=$(find /tmp/extract -path '*/app/build.gradle' -print -quit | xargs -r dirname | xargs -r dirname)
+            SRC=$(find /tmp/extract -path '*/app/build.gradle.kts' -print -quit | xargs -r dirname | xargs -r dirname)
           fi
           test -n "$SRC"
-          test -f "$SRC/app/build.gradle"
-          grep -q 'versionName "0.26"' "$SRC/app/build.gradle"
-          grep -q 'versionCode 26' "$SRC/app/build.gradle"
+          grep -q 'versionName = "0.26.0-prova"' "$SRC/app/build.gradle.kts"
+          grep -q 'versionCode = 26' "$SRC/app/build.gradle.kts"
+          test -f "$SRC/ci/debug.keystore"
           rsync -a --delete \
             --exclude '.git/' \
             --exclude '.github/workflows/' \
