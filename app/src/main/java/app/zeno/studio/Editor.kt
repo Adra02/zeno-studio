@@ -740,8 +740,6 @@ fun EditorScreen(
             tick = System.currentTimeMillis()
         }
     }
-    fun deletePendingSegment() =
-        applySegmentEdit(delete = true)
     // Modifica il pezzo toccato: sposta/taglia/volume/elimina.
     // Annulla take ripristina com'era (backup prima di ogni modifica).
     fun applySegmentEdit(delete: Boolean = false, shiftMs: Long = 0L,
@@ -801,6 +799,8 @@ fun EditorScreen(
         } }
     }
 
+    fun deletePendingSegment() =
+        applySegmentEdit(delete = true)
     fun applyZoom(factor: Float, focusLocal: Float = 0.5f) {
         val span = 1f / zoom
         val focusGlobal = windowStart + focusLocal.coerceIn(0f, 1f) * span
