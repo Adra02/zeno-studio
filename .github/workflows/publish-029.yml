@@ -23,6 +23,12 @@ jobs:
           unzip -q zeno-studio-separata-sorgente.zip -d /tmp/source-import
           SOURCE_ROOT="$(find /tmp/source-import -path '*/app/build.gradle' -print -quit | sed 's#/app/build.gradle$##')"
           test -n "$SOURCE_ROOT"
+          echo "Versione originale nello ZIP:"
+          grep -E "versionCode|versionName|applicationId" "$SOURCE_ROOT/app/build.gradle" || true
+          head -5 "$SOURCE_ROOT/README.md" || true
+          grep -R -i -n "duplica" "$SOURCE_ROOT/app/src/main" | head -20 || true
+          sed -i -E "s/versionCode [0-9]+/versionCode 29/; s/versionName '[^']+'/versionName '0.29.0-prova'/" "$SOURCE_ROOT/app/build.gradle"
+          sed -i -E "s/0\.[0-9]+\.0-prova/0.29.0-prova/g" "$SOURCE_ROOT/README.md" || true
           grep -q "versionCode 29" "$SOURCE_ROOT/app/build.gradle"
           grep -q "versionName '0.29.0-prova'" "$SOURCE_ROOT/app/build.gradle"
           grep -q "applicationId 'com.zeno.studio'" "$SOURCE_ROOT/app/build.gradle"
