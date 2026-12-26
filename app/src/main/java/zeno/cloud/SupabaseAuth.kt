@@ -137,7 +137,7 @@ class SupabaseAuth(private val context: Context, private val redirectUri: String
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
             val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (status !in 200..299) throw SupabaseHttpException(status, "Supabase HTTP $status: ${raw.take(500)}")
+            if (status !in 200..299) throw SupabaseHttpException(status, friendlySyncError(IllegalStateException("Supabase HTTP $status: ${raw.take(500)}")))
             return if (raw.isBlank()) JSONObject() else JSONObject(raw)
         } finally { conn.disconnect() }
     }

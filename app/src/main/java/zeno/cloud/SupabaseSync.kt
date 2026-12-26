@@ -17,6 +17,33 @@ import java.util.zip.ZipOutputStream
 const val APP_REC = "rec"
 const val APP_START = "start"
 
+/** A database pointer exists, but its Storage object does not. Sync repairs/continues instead of aborting. */
+class MissingStorageObjectException(val objectPath: String) :
+    IllegalStateException("Un file del progetto non è presente nel cloud. Il testo è stato conservato e la sincronizzazione continua.")
+
+/** Never expose raw Supabase JSON to Alessandro. */
+fun friendlySyncError(error: Throwable): String {
+    val raw = error.message.orEmpty()
+    return when {
+        error is MissingStorageObjectException -> error.message!!
+        raw.contains("Object not found", true) || raw.contains("NoSuchKey", true) ->
+            "Un file del progetto non è presente nel cloud. Il testo è stato conservato e la sincronizzazione continua."
+        raw.contains("Accedi prima", true) -> "Accedi con Google per sincronizzare i progetti."
+        raw.contains("UnknownHost", true) || raw.contains("Unable to resolve host", true) ->
+            "Nessuna connessione: riprova quando internet è disponibile."
+        raw.contains("timeout", true) -> "La sincronizzazione ha impiegato troppo tempo: riprova."
+        raw.contains("HTTP 401", true) || raw.contains("HTTP 403", true) ->
+            "Sessione Google non più valida: esci e accedi di nuovo."
+        raw.contains("HTTP 413", true) || raw.contains("Payload too large", true) ->
+            "Un file è troppo grande per lo spazio cloud gratuito."
+        raw.startsWith("Supabase HTTP") || raw.startsWith("Upload Supabase") ||
+            raw.startsWith("Download Supabase") || raw.trimStart().startsWith("{") ->
+            "Sincronizzazione non riuscita. I progetti sul telefono sono conservati: riprova."
+        raw.isBlank() -> "Sincronizzazione non riuscita. I progetti sul telefono sono conservati: riprova."
+        else -> raw
+    }
+}
+
 data class SyncProject(
     val localId: String,
     val syncId: String,
@@ -254,7 +281,7 @@ class SupabaseProjectSync(
     private val MAX_CHUNKS = 128
     private val MAX_PROJECT_ASSET_BYTES = 1024L * 1024L * 1024L
 
-    data class Result(val uploaded: Int, val downloaded: Int, val conflicts: Int, val tombstones: Int, val message: String)
+    data class Result(val uploaded: Int, val downloaded: Int, val conflicts: Int, val tombstones: Int, val message: String, val warnings: Int = 0)
 
     @Synchronized
     fun syncNow(): Result {
@@ -461,6 +488,8 @@ class SupabaseProjectSync(
         // Re-read the canonical head after uploads; server-side lane-aware commits preserve disjoint concurrent edits.
         val remoteAfter = fetchProjects(token)
         var downloaded = 0
+        var warnings = 0
+        val warningMessages = linkedSetOf<String>()
         for (remote in remoteAfter) {
             val existing = port.findBySyncId(session.userId, remote.id)
             if (remote.deleted) {
@@ -502,18 +531,43 @@ class SupabaseProjectSync(
                 port.preserveConflict(session.userId, existing, remote.revision)
             }
 
-            val localBeatMatches = existing?.beatFile?.takeIf { it.isFile && it.length() > 0 }?.let { sha256(it) == remote.beatSha256 } ?: (remote.beatPath == null)
+            val localBeatFile = existing?.beatFile?.takeIf { it.isFile && it.length() > 0 }
+            val existingBeatHash = localBeatFile?.let(::sha256)
+            val localBeatMatches = existingBeatHash?.let { it == remote.beatSha256 } ?: (remote.beatPath == null)
+            val remoteSnapshotPath = if (appType == APP_REC) remote.recSnapshotPath else remote.startSnapshotPath
+            val expectedSnapshotHash = remoteAppSnapshotHash
+            val localSnapshotFile = existing?.snapshotFile?.takeIf { it.isFile && it.length() > 0 }
+            // A pointer whose object disappeared must not block text or other projects.
+            // If this phone has the same/different local bytes, repair the pointer below.
+            val beatObjectMissing = remote.beatPath != null &&
+                !storageObjectExists(token, "zeno-private", remote.beatPath)
+            val snapshotObjectMissing = remoteSnapshotPath != null &&
+                !storageObjectExists(token, "zeno-private", remoteSnapshotPath)
             val shouldApplyCommon = existing == null || localSharedHash != remote.sharedHash || !localBeatMatches
             val shouldApplyAppSnapshot = remoteAppSnapshotHash != null &&
                 (existing == null || localSnapshotHash != remoteAppSnapshotHash)
+            var beat: File? = null
+            var snapshot: File? = null
+            var missingBeat = beatObjectMissing
+            var missingSnapshot = snapshotObjectMissing
             if (shouldApplyCommon || shouldApplyAppSnapshot) {
-                val beat = remote.beatPath?.let { downloadStorage(token, "zeno-private", it, remote.beatSha256) }
-                val remoteSnapshotPath = if (appType == APP_REC) remote.recSnapshotPath else remote.startSnapshotPath
-                val expectedSnapshotHash = if (appType == APP_REC) remote.recSnapshotSha256 else remote.startSnapshotSha256
-                val snapshot = if (shouldApplyAppSnapshot && remoteSnapshotPath != null) {
-                    downloadStorage(token, "zeno-private", remoteSnapshotPath, expectedSnapshotHash)
-                } else null
+                // Do not download a beat already present byte-for-byte on this phone.
+                if (!beatObjectMissing && remote.beatPath != null && !localBeatMatches) {
+                    beat = try {
+                        downloadStorage(token, "zeno-private", remote.beatPath, remote.beatSha256)
+                    } catch (e: MissingStorageObjectException) {
+                        missingBeat = true; null
+                    }
+                }
+                if (!snapshotObjectMissing && shouldApplyAppSnapshot && remoteSnapshotPath != null) {
+                    snapshot = try {
+                        downloadStorage(token, "zeno-private", remoteSnapshotPath, expectedSnapshotHash)
+                    } catch (e: MissingStorageObjectException) {
+                        missingSnapshot = true; null
+                    }
+                }
                 try {
+                    // Null asset + non-null remote path preserves any local beat/voci in both ports.
                     port.applyRemote(session.userId, remote, beat, snapshot)
                     downloaded++
                 } finally {
@@ -521,13 +575,93 @@ class SupabaseProjectSync(
                     snapshot?.delete()
                 }
             }
-            state.set(session.userId, remote.id, remote.revision, remote.sharedHash, remoteAppSnapshotHash)
+
+            var effectiveRevision = remote.revision
+            var effectiveSharedHash = remote.sharedHash
+            var effectiveSnapshotHash = remoteAppSnapshotHash
+            if (missingBeat) {
+                if (localBeatFile != null && existingBeatHash != null) {
+                    runCatching {
+                        if (existing != null && existingBeatHash != remote.beatSha256) {
+                            port.preserveConflict(session.userId, existing, remote.revision)
+                        }
+                        val desiredPath = if (existingBeatHash == remote.beatSha256 && remote.beatPath != null) {
+                            remote.beatPath
+                        } else "${session.userId}/${remote.id}/shared/beat-$existingBeatHash.bin"
+                        val storedPath = uploadStorage(
+                            token, "zeno-private", desiredPath, localBeatFile, "application/octet-stream",
+                        )
+                        if (storedPath != remote.beatPath || existingBeatHash != remote.beatSha256) {
+                            val repairedHash = sha256(
+                                listOf(remote.title.trim(), remote.sharedText, remote.beatName, existingBeatHash)
+                                    .joinToString("\u001F")
+                            )
+                            val repaired = commit(
+                                token, session.userId, remote.id, effectiveRevision,
+                                stableOperationId(session.userId, remote.id, effectiveRevision, appType,
+                                    "repair-beat:$repairedHash", effectiveSnapshotHash.orEmpty(), false),
+                                appType, remote.title, remote.sharedText, remote.beatName,
+                                storedPath, existingBeatHash, null, null, repairedHash,
+                                updateShared = false, updateBeat = true, clearBeat = false,
+                                conflictOnly = false, deleted = false,
+                            )
+                            effectiveRevision = repaired.first
+                            effectiveSharedHash = repaired.third ?: repairedHash
+                        }
+                    }.onFailure {
+                        warnings++
+                        warningMessages += "Beat di “${remote.title}” conservato sul telefono, ma non ancora riparato nel cloud."
+                    }
+                } else {
+                    warnings++
+                    warningMessages += "Beat di “${remote.title}” mancante nel cloud; testo conservato."
+                }
+            }
+            if (missingSnapshot) {
+                if (localSnapshotFile != null && localSnapshotHash != null) {
+                    runCatching {
+                        if (existing != null && localSnapshotHash != expectedSnapshotHash) {
+                            port.preserveConflict(session.userId, existing, remote.revision)
+                        }
+                        val desiredPath = if (localSnapshotHash == expectedSnapshotHash && remoteSnapshotPath != null) {
+                            remoteSnapshotPath
+                        } else "${session.userId}/${remote.id}/$appType/snapshot-$localSnapshotHash.zip"
+                        val storedPath = uploadStorage(
+                            token, "zeno-private", desiredPath, localSnapshotFile, "application/zip",
+                        )
+                        if (storedPath != remoteSnapshotPath || localSnapshotHash != expectedSnapshotHash) {
+                            val repaired = commit(
+                                token, session.userId, remote.id, effectiveRevision,
+                                stableOperationId(session.userId, remote.id, effectiveRevision, appType,
+                                    "repair-snapshot:$effectiveSharedHash", localSnapshotHash, false),
+                                appType, remote.title, remote.sharedText, remote.beatName,
+                                null, null, storedPath, localSnapshotHash, effectiveSharedHash,
+                                updateShared = false, updateBeat = false, clearBeat = false,
+                                conflictOnly = false, deleted = false,
+                            )
+                            effectiveRevision = repaired.first
+                            effectiveSharedHash = repaired.third ?: effectiveSharedHash
+                            effectiveSnapshotHash = localSnapshotHash
+                        }
+                    }.onFailure {
+                        warnings++
+                        warningMessages += "Dati di “${remote.title}” conservati sul telefono, ma non ancora riparati nel cloud."
+                    }
+                } else {
+                    warnings++
+                    warningMessages += "Dati audio di “${remote.title}” mancanti nel cloud; testo conservato."
+                }
+            }
+            state.set(session.userId, remote.id, effectiveRevision, effectiveSharedHash, effectiveSnapshotHash)
         }
 
         val conflictCount = conflicts
+        val baseMessage = "Sincronizzazione completata: $uploaded caricati, $downloaded aggiornati, $conflictCount nuovi conflitti conservati, $tombstonesSent eliminazioni sincronizzate."
         return Result(
             uploaded, downloaded, conflictCount, tombstonesSent,
-            "Sincronizzazione completata: $uploaded caricati, $downloaded aggiornati, $conflictCount nuovi conflitti conservati, $tombstonesSent eliminazioni sincronizzate.",
+            if (warningMessages.isEmpty()) baseMessage
+            else baseMessage + " " + warningMessages.joinToString(" "),
+            warnings,
         )
     }
 
@@ -641,7 +775,36 @@ class SupabaseProjectSync(
         return manifestPath
     }
 
+    private fun storageObjectExists(token: String, bucket: String, path: String): Boolean {
+        val encoded = path.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+        val conn = (URL(auth.projectUrl("storage/v1/object/info/$bucket/$encoded")).openConnection() as HttpURLConnection).apply {
+            requestMethod = "HEAD"; connectTimeout = 20_000; readTimeout = 30_000
+            setRequestProperty("apikey", auth.publicKey()); setRequestProperty("Authorization", "Bearer $token")
+        }
+        return try {
+            when (conn.responseCode) {
+                in 200..299 -> true
+                400, 404 -> false
+                // A transient/info-route failure is not proof the object is gone.
+                else -> true
+            }
+        } catch (_: Exception) {
+            true
+        } finally { conn.disconnect() }
+    }
+
     private fun uploadSingleObject(token: String, bucket: String, path: String, file: File, mime: String) {
+        uploadSingleObjectOnce(token, bucket, path, file, mime)
+        // Never let a database commit point at an object Storage did not retain.
+        if (!storageObjectExists(token, bucket, path)) {
+            uploadSingleObjectOnce(token, bucket, path, file, mime)
+            check(storageObjectExists(token, bucket, path)) {
+                "Caricamento cloud non confermato. Il progetto sul telefono è conservato: riprova."
+            }
+        }
+    }
+
+    private fun uploadSingleObjectOnce(token: String, bucket: String, path: String, file: File, mime: String) {
         val encoded = path.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
         val conn = (URL(auth.projectUrl("storage/v1/object/$bucket/$encoded")).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; doOutput = true; connectTimeout = 30_000; readTimeout = 120_000
@@ -653,7 +816,7 @@ class SupabaseProjectSync(
             val status = conn.responseCode
             if (status !in 200..299) {
                 val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                throw IllegalStateException("Upload Supabase $status: ${err.take(400)}")
+                throw IllegalStateException(friendlySyncError(IllegalStateException("Upload Supabase $status: ${err.take(400)}")))
             }
         } finally { conn.disconnect() }
     }
@@ -708,14 +871,15 @@ class SupabaseProjectSync(
             } else downloaded
 
             if (!expectedHash.isNullOrBlank() && sha256(result) != expectedHash) {
-                throw IllegalStateException("Hash file cloud non valido: download scartato.")
+                throw IllegalStateException("Verifica del file cloud non riuscita: download scartato, dati locali conservati.")
             }
+            // The old finally deleted a non-manifest result before applyRemote could read it.
+            if (result !== downloaded) downloaded.delete()
             return result
         } catch (e: Exception) {
             assembled?.delete()
-            throw e
-        } finally {
             downloaded.delete()
+            throw e
         }
     }
 
@@ -727,7 +891,15 @@ class SupabaseProjectSync(
         }
         try {
             val status = conn.responseCode
-            if (status !in 200..299) { val err=conn.errorStream?.bufferedReader()?.use{it.readText()}.orEmpty(); throw IllegalStateException("Download Supabase $status: ${err.take(300)}") }
+            if (status !in 200..299) {
+                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (status == 400 || status == 404 ||
+                    err.contains("Object not found", true) || err.contains("NoSuchKey", true)) {
+                    throw MissingStorageObjectException(path)
+                }
+                throw IllegalStateException(friendlySyncError(
+                    IllegalStateException("Download Supabase $status: ${err.take(300)}")))
+            }
             val out = File(cacheDir, "download-${UUID.randomUUID()}.bin")
             conn.inputStream.use { input -> FileOutputStream(out).use { output -> input.copyTo(output, 64 * 1024); output.fd.sync() } }
             return out
@@ -745,7 +917,7 @@ class SupabaseProjectSync(
             if (body != null) conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode; val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val result = stream?.readBytes() ?: ByteArray(0)
-            if (code !in 200..299) throw IllegalStateException("Supabase HTTP $code: ${String(result).take(500)}")
+            if (code !in 200..299) throw IllegalStateException(friendlySyncError(IllegalStateException("Supabase HTTP $code: ${String(result).take(500)}")))
             return result
         } finally { conn.disconnect() }
     }

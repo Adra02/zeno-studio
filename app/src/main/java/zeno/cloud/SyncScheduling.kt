@@ -22,6 +22,7 @@ object SyncScheduling {
             .build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(uniqueName, ExistingPeriodicWorkPolicy.KEEP, request)
     }
+
     fun now(context: Context, worker: Class<out Worker>, uniqueName: String) {
         val request = OneTimeWorkRequest.Builder(worker)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())

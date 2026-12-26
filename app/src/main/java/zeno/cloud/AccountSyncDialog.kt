@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,6 +36,7 @@ fun AccountSyncDialog(
     sync: SupabaseProjectSync,
     onDismiss: () -> Unit,
     refreshKey: Int = 0,
+    onLoggedOut: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -58,7 +60,7 @@ fun AccountSyncDialog(
             busy = true
             runCatching { withContext(Dispatchers.IO) { sync.syncNow() } }
                 .onSuccess { message = it.message }
-                .onFailure { message = it.message ?: "Sincronizzazione non riuscita." }
+                .onFailure { message = friendlySyncError(it) }
             busy = false
         }
     }
@@ -74,8 +76,7 @@ fun AccountSyncDialog(
                     Text("Accedi con lo stesso account Google in Zeno REC e Zeno Start.")
                 } else {
                     Text("Accesso attivo${session?.email?.let { ": $it" } ?: ""}")
-                    Text("ID account: ${session?.userId?.take(8)}…")
-                }
+                                    }
                 if (busy) Row { CircularProgressIndicator(); Text("  Sincronizzazione in corso…") }
                 if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
             }
@@ -85,7 +86,7 @@ fun AccountSyncDialog(
                 if (session == null && auth.configured()) {
                     TextButton(enabled = !busy && activity != null, onClick = {
                         runCatching { auth.beginGoogleOAuth(activity!!) }
-                            .onFailure { message = it.message ?: "Avvio accesso Google non riuscito." }
+                            .onFailure { message = friendlySyncError(it) }
                     }) { Text("Continua con Google") }
                 } else if (session != null) {
                     TextButton(enabled = !busy, onClick = {
@@ -94,7 +95,7 @@ fun AccountSyncDialog(
                         scope.launch {
                             runCatching { withContext(Dispatchers.IO) { sync.syncNow() } }
                                 .onSuccess { message = it.message }
-                                .onFailure { message = it.message ?: "Sincronizzazione non riuscita." }
+                                .onFailure { message = friendlySyncError(it) }
                             busy = false
                         }
                     }) { Text("Sincronizza ora") }
@@ -104,9 +105,10 @@ fun AccountSyncDialog(
                             runCatching { withContext(Dispatchers.IO) { auth.logout() } }
                                 .onSuccess {
                                     session = null
-                                    message = "Sessione e token rimossi. I progetti locali restano nascosti fino al nuovo accesso con lo stesso account; il cloud non viene cancellato."
+                                    message = ""
+                                    onLoggedOut()
                                 }
-                                .onFailure { message = it.message ?: "Logout locale non riuscito." }
+                                .onFailure { message = friendlySyncError(it) }
                             busy = false
                         }
                     }) { Text("Esci dall'account") }
@@ -115,4 +117,123 @@ fun AccountSyncDialog(
             }
         },
     )
+}
+
+/**
+ * Mandatory Google gate. Authenticated content is not composed at all without a
+ * session, so old/local projects and every app function stay hidden. Local data
+ * is never deleted: after login the first sync migrates/claims it, then content opens.
+ */
+@Composable
+fun GoogleAccountGate(
+    auth: SupabaseAuth,
+    sync: SupabaseProjectSync,
+    appName: String,
+    refreshKey: Int = 0,
+    content: @Composable (session: SupabaseAuth.Session, onLoggedOut: () -> Unit, syncMessage: String) -> Unit,
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val lifecycle = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    var session by remember { mutableStateOf(auth.currentSession()) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var syncedUserId by remember { mutableStateOf<String?>(null) }
+    var syncFailed by remember { mutableStateOf(false) }
+    var continueAfterFailure by remember { mutableStateOf(false) }
+
+    fun refreshSession() { session = auth.currentSession() }
+    LaunchedEffect(refreshKey) { refreshSession() }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshSession()
+        }
+        lifecycle.lifecycle.addObserver(observer)
+        onDispose { lifecycle.lifecycle.removeObserver(observer) }
+    }
+
+    suspend fun runFirstSync(current: SupabaseAuth.Session) {
+        busy = true
+        syncFailed = false
+        continueAfterFailure = false
+        runCatching { withContext(Dispatchers.IO) { sync.syncNow() } }
+            .onSuccess {
+                message = it.message
+                syncedUserId = current.userId
+            }
+            .onFailure {
+                message = friendlySyncError(it)
+                syncFailed = true
+                refreshSession()
+            }
+        busy = false
+    }
+
+    LaunchedEffect(session?.userId, refreshKey) {
+        val current = session ?: return@LaunchedEffect
+        if (syncedUserId != current.userId) runFirstSync(current)
+    }
+
+    val current = session
+    if (current == null) {
+        Column(
+            Modifier.fillMaxSize().padding(28.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(appName, style = MaterialTheme.typography.headlineLarge)
+            Text(
+                "Accedi con Google per usare $appName. Senza account non puoi aprire progetti o altre funzioni.",
+                Modifier.padding(top = 14.dp, bottom = 24.dp),
+            )
+            if (!auth.configured()) {
+                Text("Accesso Google non configurato in questa versione.")
+            } else {
+                androidx.compose.material3.Button(
+                    enabled = !busy && activity != null,
+                    onClick = {
+                        message = ""
+                        runCatching { auth.beginGoogleOAuth(activity!!) }
+                            .onFailure { message = friendlySyncError(it) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Accedi con Google") }
+            }
+            if (message.isNotBlank()) {
+                Text(message, Modifier.padding(top = 16.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        return
+    }
+
+    if (busy || (syncedUserId != current.userId && !continueAfterFailure)) {
+        Column(
+            Modifier.fillMaxSize().padding(28.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            if (busy || !syncFailed) {
+                Row { CircularProgressIndicator(); Text("  Sincronizzo i tuoi progetti…") }
+            } else if (syncFailed) {
+                Text("Sincronizzazione non riuscita", style = MaterialTheme.typography.headlineSmall)
+                Text(message, Modifier.padding(top = 12.dp, bottom = 20.dp))
+                androidx.compose.material3.Button(
+                    onClick = { scope.launch { runFirstSync(current) } },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Riprova") }
+                TextButton(
+                    onClick = { continueAfterFailure = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Apri i progetti dell'account") }
+            }
+        }
+        return
+    }
+
+    content(current, {
+        session = null
+        syncedUserId = null
+        syncFailed = false
+        continueAfterFailure = false
+        message = ""
+    }, message)
 }

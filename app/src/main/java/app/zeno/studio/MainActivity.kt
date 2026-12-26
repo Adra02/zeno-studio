@@ -54,6 +54,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 import zeno.cloud.AccountSyncDialog
+import zeno.cloud.GoogleAccountGate
 import zeno.cloud.SupabaseAuth
 import zeno.cloud.SupabaseProjectSync
 import zeno.cloud.SyncIdentityStore
@@ -209,6 +210,22 @@ fun StudioApp(
 ) {
     val context = LocalContext.current
     val cloudSync = remember { SupabaseProjectSync(context, accountAuth, RecProjectSyncPort(context, store), "rec") }
+    GoogleAccountGate(accountAuth, cloudSync, "Zeno REC", authRevision) { _, onLoggedOut, syncMessage ->
+        StudioAuthenticatedApp(store, importRequest, accountAuth, authRevision, cloudSync, onLoggedOut, syncMessage)
+    }
+}
+
+@Composable
+private fun StudioAuthenticatedApp(
+    store: ProjectStore,
+    importRequest: State<Pair<Int, Intent>?>,
+    accountAuth: SupabaseAuth,
+    authRevision: Int,
+    cloudSync: SupabaseProjectSync,
+    onLoggedOut: () -> Unit,
+    syncMessage: String,
+) {
+    val context = LocalContext.current
     var showAccount by remember { mutableStateOf(false) }
     val engine = remember { AudioEngine(context) }
     // Scope a livello app: import/export/salvataggio take sopravvivono
@@ -216,7 +233,7 @@ fun StudioApp(
     val appScope = rememberCoroutineScope()
     var projects by remember { mutableStateOf<List<StudioProject>>(emptyList()) }
     var openProject by remember { mutableStateOf<StudioProject?>(null) }
-    var message by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf(syncMessage) }
     var creating by remember { mutableStateOf(false) }
     // Ogni apertura/import ricarica l'editor da zero: reimportare lo
     // stesso progetto da ZENO aggiorna testo e beat a schermo, mai
@@ -394,7 +411,7 @@ fun StudioApp(
                 Text(if (accountAuth.currentSession() == null) "Account · Sync" else "Account · connesso", color = Blue)
             }
         }
-        if (showAccount) AccountSyncDialog(accountAuth, cloudSync, onDismiss = { showAccount = false; refresh() }, refreshKey = authRevision)
+        if (showAccount) AccountSyncDialog(accountAuth, cloudSync, onDismiss = { showAccount = false; refresh() }, refreshKey = authRevision, onLoggedOut = { showAccount = false; engine.stopAll(); openProject = null; projects = emptyList(); onLoggedOut() })
     }
     Box(Modifier.weight(1f)) {
     if (current == null) {
