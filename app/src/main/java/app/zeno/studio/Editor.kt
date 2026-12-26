@@ -1,6 +1,7 @@
 package app.zeno.studio
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -11,7 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +57,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.awaitFirstDown
+import androidx.compose.ui.input.pointer.calculateCentroid
+import androidx.compose.ui.input.pointer.calculatePan
+import androidx.compose.ui.input.pointer.calculateZoom
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -68,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,6 +84,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 private val Bg = Color(0xFF000000)
 private val Panel = Color(0xFF1C1C1E)
@@ -87,7 +94,7 @@ private val Red = Color(0xFFE5484D)
 private val Grey = Color(0xFF9A9AA0)
 private val Lime = Color(0xFFB7F04A)
 
-// Voci numerate: Voce 1, Voce 2, poi quelle aggiunte da Alessandro.
+// Voci numerate, fino al massimo previsto dal progetto.
 
 /**
  * Editor semplice tipo Voloco nel posizionamento: barra Lyrics/Wave in
@@ -115,6 +122,7 @@ fun EditorScreen(
     var tick by remember { mutableLongStateOf(0L) }
     var dataTick by remember { mutableIntStateOf(0) }
     var hasUndo by remember { mutableStateOf(false) }
+    var hasRedo by remember { mutableStateOf(false) }
     var showExport by remember { mutableStateOf(false) }
     var showTitleEdit by remember { mutableStateOf(false) }
     var exportTemp by remember { mutableStateOf<File?>(null) }
@@ -136,6 +144,12 @@ fun EditorScreen(
     var pendingDeleteSegment by remember {
         mutableStateOf<Triple<Int, Long, Long>?>(null)
     }
+    // Tagli espliciti persistenti: i campioni non vengono alterati per
+    // rappresentare clip diverse. Undo/redo li salva insieme al take.
+    var layerCuts by remember(project.id) {
+        mutableStateOf(List(Logic.LAYERS) { emptyList<Long>() })
+    }
+    var pendingSegmentFrame by remember { mutableLongStateOf(-1L) }
     // Zoom timeline: finestra visibile (inizio + ampiezza in frazioni
     // della traccia). Pulsanti e pinch; segmenti al punto esatto.
     var zoom by remember { mutableFloatStateOf(1f) }
@@ -221,6 +235,7 @@ fun EditorScreen(
     LaunchedEffect(project.id) {
         busy = "Carico…"; loaded = false
         engine.activeProjectId = project.id
+        var loadedCuts = List(Logic.LAYERS) { emptyList<Long>() }
         val error = withContext(Dispatchers.IO) {
             var err = ""
             var recovered = false
@@ -256,7 +271,9 @@ fun EditorScreen(
                 }
                 val layersLocal = arrayOfNulls<ShortArray>(Logic.LAYERS)
                 val peaksLocal = arrayOfNulls<List<Float>>(Logic.LAYERS)
+                val cutsLocal = Array(Logic.LAYERS) { emptyList<Long>() }
                 for (i in 0 until Logic.LAYERS) {
+                    cutsLocal[i] = store.readCuts(project.id, i)
                     val f = store.layerFile(project.id, i)
                     var data = if (f.isFile) runCatching { Wav.readMono(f) }
                         .getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
@@ -294,6 +311,7 @@ fun EditorScreen(
                         engine.layers[i] = layersLocal[i]
                         engine.layerPeaks[i] = peaksLocal[i]
                     }
+                    loadedCuts = cutsLocal.toList()
                     engine.seekMs(0)
                     withContext(Dispatchers.Main) {
                         title = full.title
@@ -311,6 +329,7 @@ fun EditorScreen(
         if (error == "Progetto non trovato") {
             message = error; busy = ""; return@LaunchedEffect
         }
+        layerCuts = loadedCuts
         voiceCount = engine.mix.voiceCount
         selectedLayer = engine.mix.selectedLayer.coerceIn(0, voiceCount - 1)
         beatVol = engine.mix.beatVol
@@ -319,6 +338,7 @@ fun EditorScreen(
         monitorOn = engine.mix.monitorOn
         countIn = engine.mix.countIn
         hasUndo = withContext(Dispatchers.IO) { store.hasUndo(project.id, selectedLayer) }
+        hasRedo = withContext(Dispatchers.IO) { store.hasRedo(project.id, selectedLayer) }
         beatError = if (error.startsWith("Beat non leggibile")) error else ""
         if (error.isNotBlank()) message = error
         dataTick++; loaded = true; busy = ""
@@ -389,7 +409,7 @@ fun EditorScreen(
                             }.getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
                         // L'annulla è secondario: un suo errore non deve
                         // mai impedire il salvataggio del take vero.
-                        runCatching { store.stashUndo(project.id, layer, base) }
+                        store.stashUndo(project.id, layer, base)
                         val merged = Logic.mergeTake(base, start, samples)
                         val layerFile = store.layerFile(project.id, layer)
                         Wav.writeMono(layerFile, merged)
@@ -427,6 +447,7 @@ fun EditorScreen(
                     }
                     if (layer == selectedLayer && takeSaved) {
                         hasUndo = true
+                        hasRedo = false
                     }
                     dataTick++; tick = System.currentTimeMillis()
                     if (busy == "Salvo il take…") busy = ""
@@ -530,7 +551,7 @@ fun EditorScreen(
         copyExportTo(context, appScope, uri, exportTemp,
             onDone = { message = it })
     }
-    fun export(mp3: Boolean, voiceOnly: Boolean) {
+    fun export(mp3: Boolean, voiceOnly: Boolean, share: Boolean = false) {
         showExport = false
         if (exportRunning || engine.recording || savingTake) return
         val anySolo = engine.mix.layerSolo.any { it }
@@ -554,7 +575,11 @@ fun EditorScreen(
             exportProgress = 0f
             runCatching {
                 withContext(Dispatchers.Default) {
-                    val tmp = File(context.cacheDir,
+                    val mixdownDir = File(context.cacheDir, "mixdowns")
+                    check(mixdownDir.isDirectory || mixdownDir.mkdirs()) {
+                        "Cartella export non disponibile"
+                    }
+                    val tmp = File(mixdownDir,
                         (if (voiceOnly) "voce" else "traccia") + "-" +
                             System.nanoTime() + if (mp3) ".mp3" else ".wav")
                     try {
@@ -572,13 +597,27 @@ fun EditorScreen(
                     tmp.delete() // uscito durante l'export: niente picker a sorpresa
                 } else {
                     exportTemp = tmp
-                    val name = Logic.sanitizeFileName(title,
-                        (if (voiceOnly) "-voce" else "") + if (mp3) ".mp3" else ".wav")
-                    runCatching {
-                        if (mp3) exportMp3Launcher.launch(name)
-                        else exportWavLauncher.launch(name)
-                    }.onFailure {
-                        message = "Nessuna app per salvare il file"
+                    if (share) {
+                        runCatching {
+                            val uri = FileProvider.getUriForFile(
+                                context, "${context.packageName}.share", tmp)
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = if (mp3) "audio/mpeg" else "audio/wav"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(send, "Condividi mixdown"))
+                        }.onSuccess { message = "Pronto da condividere ✓" }
+                            .onFailure { message = "Condivisione non riuscita: ${it.message}" }
+                    } else {
+                        val name = Logic.sanitizeFileName(title,
+                            (if (voiceOnly) "-voce" else "") + if (mp3) ".mp3" else ".wav")
+                        runCatching {
+                            if (mp3) exportMp3Launcher.launch(name)
+                            else exportWavLauncher.launch(name)
+                        }.onFailure {
+                            message = "Nessuna destinazione per salvare il file: ${it.message}"
+                        }
                     }
                 }
             }.onFailure {
@@ -687,7 +726,10 @@ fun EditorScreen(
         layerVol = engine.mix.layerVol[layer]
         appScope.launch(Dispatchers.IO) {
             val undo = store.hasUndo(project.id, layer)
-            withContext(Dispatchers.Main) { hasUndo = undo }
+            val redo = store.hasRedo(project.id, layer)
+            withContext(Dispatchers.Main) {
+                hasUndo = undo; hasRedo = redo
+            }
         }
         autosave()
     }
@@ -730,21 +772,76 @@ fun EditorScreen(
         selectLayer(layer)
         val dur = engine.durationMs()
         val frame = (fraction * dur * Logic.SAMPLE_RATE / 1000).toLong()
-        val tolerance = max(Logic.SAMPLE_RATE.toLong(),
-            (dur * Logic.SAMPLE_RATE / 1000 * 0.02).toLong())
+        // Tocco facile sul pezzo anche zoom-out: segmentNear sceglie il
+        // più vicino; fuori da 1 s resta seek normale.
+        val tolerance = Logic.SAMPLE_RATE.toLong()
         val segment = Logic.segmentNear(segments, frame, tolerance)
         if (segment != null) {
             pendingDeleteSegment = Triple(layer, segment.start, segment.end)
+            pendingSegmentFrame = frame
+            engine.seekMs((frame * 1000L / Logic.SAMPLE_RATE).coerceIn(0L, dur))
+            tick = System.currentTimeMillis()
         } else {
+            pendingDeleteSegment = null
+            pendingSegmentFrame = -1L
             engine.seekMs((fraction * dur).toLong())
             tick = System.currentTimeMillis()
         }
+    }
+    fun splitPendingSegmentAtPlayhead() {
+        val (layer, start, end) = pendingDeleteSegment ?: return
+        val at = pendingSegmentFrame
+        if (engine.recording || recordUiOverride == true || savingTake || busy.isNotBlank()) {
+            message = "Ferma prima la registrazione o l’elaborazione"
+            return
+        }
+        if (at <= start || at >= end) {
+            message = "Sposta la linea bianca all’interno del clip per dividerlo"
+            return
+        }
+        if (engine.mix.layerLock.getOrElse(layer) { false }) {
+            message = "${Logic.voiceName(layer)} bloccata 🔒"
+            return
+        }
+        if (layerCuts[layer].size >= 2000) {
+            message = "Limite di divisioni raggiunto per questa voce"
+            return
+        }
+        busy = "Divido clip…"
+        appScope.launch(Dispatchers.IO) { takeSaveMutex.withLock {
+            val result = runCatching {
+                val previous = engine.layers[layer]
+                    ?: throw IllegalStateException("Voce non disponibile")
+                store.stashUndo(project.id, layer, previous)
+                val cuts = (store.readCuts(project.id, layer) + at)
+                    .asSequence().filter { it > 0L && it < previous.size }
+                    .distinct().sorted().take(2000).toList()
+                store.writeCuts(project.id, layer, cuts)
+                cuts
+            }
+            withContext(Dispatchers.Main) {
+                if (result.isSuccess && engine.activeProjectId == project.id) {
+                    layerCuts = layerCuts.toMutableList().also { it[layer] = result.getOrThrow() }
+                    hasUndo = store.hasUndo(project.id, layer)
+                    hasRedo = store.hasRedo(project.id, layer)
+                    dataTick++
+                    message = "Clip diviso ✓"
+                    pendingDeleteSegment = null
+                    pendingSegmentFrame = -1L
+                } else if (result.isFailure) {
+                    message = "Divisione non riuscita: ${result.exceptionOrNull()?.message}"
+                }
+                busy = ""
+            }
+        } }
     }
     // Modifica il pezzo toccato: sposta/taglia/volume/elimina.
     // Annulla take ripristina com'era (backup prima di ogni modifica).
     fun applySegmentEdit(delete: Boolean = false, shiftMs: Long = 0L,
                          trimStartMs: Long = 0L, trimEndMs: Long = 0L,
-                         gainPercent: Float = 100f) {
+                         gainPercent: Float = 100f,
+                         duplicateShiftMs: Long? = null,
+                         fadeInMs: Long = 0L, fadeOutMs: Long = 0L) {
         val (layer, start, end) = pendingDeleteSegment ?: return
         pendingDeleteSegment = null
         if (engine.recording || recordUiOverride == true) return
@@ -752,7 +849,12 @@ fun EditorScreen(
             message = "${Logic.voiceName(layer)} bloccata 🔒 Pezzo protetto"
             return
         }
-        busy = if (delete) "Elimino pezzo…" else "Modifico pezzo…"
+        busy = when {
+            duplicateShiftMs != null -> "Duplico clip…"
+            delete -> "Elimino pezzo…"
+            fadeInMs > 0L || fadeOutMs > 0L -> "Applico fade…"
+            else -> "Modifico pezzo…"
+        }
         appScope.launch(Dispatchers.IO) { takeSaveMutex.withLock {
             val previous = engine.layers[layer]
             if (previous == null) {
@@ -762,45 +864,106 @@ fun EditorScreen(
                 return@withLock
             }
             var failure: String? = null
+            val originalCuts = store.readCuts(project.id, layer)
+            var cutsAfter = originalCuts
             val updated = try {
-                runCatching { store.stashUndo(project.id, layer, previous) }
-                val cleaned = if (delete) Logic.deleteSegment(
-                    previous, Logic.Segment(start, end))
-                else Logic.editSegment(previous, Logic.Segment(start, end),
-                    shiftFrames = shiftMs * Logic.SAMPLE_RATE / 1000,
-                    trimStart = trimStartMs * Logic.SAMPLE_RATE / 1000,
-                    trimEnd = trimEndMs * Logic.SAMPLE_RATE / 1000,
-                    gainPercent = gainPercent)
-                if (cleaned.isEmpty()) {
-                    store.layerFile(project.id, layer).delete()
-                    null
-                } else {
-                    Wav.writeMono(store.layerFile(project.id, layer), cleaned)
-                    cleaned
+                // Calcola e valida prima in memoria: uno spostamento verso
+                // una zona occupata non deve consumare il precedente Undo.
+                val changed = when {
+                    duplicateShiftMs != null -> Logic.duplicateSegment(
+                        previous, Logic.Segment(start, end),
+                        duplicateShiftMs * Logic.SAMPLE_RATE / 1000)
+                    fadeInMs > 0L || fadeOutMs > 0L -> Logic.fadeSegment(
+                        previous, Logic.Segment(start, end),
+                        fadeInMs * Logic.SAMPLE_RATE / 1000,
+                        fadeOutMs * Logic.SAMPLE_RATE / 1000)
+                    delete -> Logic.deleteSegment(previous, Logic.Segment(start, end))
+                    else -> Logic.editSegment(previous, Logic.Segment(start, end),
+                        shiftFrames = shiftMs * Logic.SAMPLE_RATE / 1000,
+                        trimStart = trimStartMs * Logic.SAMPLE_RATE / 1000,
+                        trimEnd = trimEndMs * Logic.SAMPLE_RATE / 1000,
+                        gainPercent = gainPercent)
                 }
+                // Aggiorna i confini logici assieme alla forma d'onda:
+                // sposta i marker esterni con il clip, elimina quelli del
+                // clip cancellato e delimita esplicitamente le copie.
+                cutsAfter = when {
+                    delete -> cutsAfter.filterNot { it in start..end }
+                    duplicateShiftMs != null -> {
+                        val srcStart = start.coerceIn(0L, previous.size.toLong())
+                        val srcEnd = end.coerceIn(srcStart, previous.size.toLong())
+                        val dest = (srcStart + duplicateShiftMs * Logic.SAMPLE_RATE / 1000)
+                            .coerceAtLeast(0L)
+                        val copiedEnd = dest + (srcEnd - srcStart)
+                        (cutsAfter + dest + copiedEnd).filter { it > 0L && it < changed.size }
+                            .distinct().sorted().take(2000)
+                    }
+                    fadeInMs > 0L || fadeOutMs > 0L -> cutsAfter
+                    else -> {
+                        val from = start.coerceIn(0L, previous.size.toLong())
+                        val to = end.coerceIn(from, previous.size.toLong())
+                        val keepFrom = (from + trimStartMs.coerceAtLeast(0L)
+                            * Logic.SAMPLE_RATE / 1000).coerceAtMost(to)
+                        val keepTo = (to - trimEndMs.coerceAtLeast(0L)
+                            * Logic.SAMPLE_RATE / 1000).coerceAtLeast(keepFrom)
+                        val dest = (keepFrom + shiftMs * Logic.SAMPLE_RATE / 1000)
+                            .coerceAtLeast(0L)
+                        val destEnd = dest + (keepTo - keepFrom)
+                        buildList<Long> {
+                            addAll(cutsAfter.filterNot { it == start || it == end || it in (start + 1) until end })
+                            if (start in cutsAfter) add(dest)
+                            if (end in cutsAfter) add(destEnd)
+                        }.filter { it > 0L && it < changed.size }
+                            .distinct().sorted().take(2000)
+                    }
+                }
+                // Punto di ripristino creato solo dopo la validazione logica
+                // e immediatamente prima del commit su disco.
+                store.stashUndo(project.id, layer, previous)
+                if (changed.isEmpty()) {
+                    val audioFile = store.layerFile(project.id, layer)
+                    check(!audioFile.exists() || audioFile.delete()) {
+                        "File voce non eliminato"
+                    }
+                } else {
+                    Wav.writeMono(store.layerFile(project.id, layer), changed)
+                }
+                // Commit dei marker solo dopo la scrittura audio riuscita.
+                store.writeCuts(project.id, layer, cutsAfter)
+                changed.takeIf { it.isNotEmpty() }
             } catch (e: Exception) {
-                failure = e.message; previous
+                failure = e.message ?: "errore di scrittura"
+                // La coppia WAV + confini è una transazione logica: prova a
+                // riportare entrambi allo snapshot se uno dei due commit fallisce.
+                runCatching { Wav.writeMono(store.layerFile(project.id, layer), previous) }
+                runCatching { store.writeCuts(project.id, layer, originalCuts) }
+                    .onFailure { failure = "$failure; ripristino metadati non riuscito: ${it.message}" }
+                previous
             }
             store.clearCheckpointAsync(project.id, layer)
+            val undoAvailable = store.hasUndo(project.id, layer)
+            val redoAvailable = store.hasRedo(project.id, layer)
             withContext(Dispatchers.Main) {
                 if (engine.activeProjectId == project.id) {
                     engine.layers[layer] = updated
                     engine.layerPeaks[layer] = engine.layerPeaksFor(layer)
-                    hasUndo = failure == null
+                    hasUndo = undoAvailable; hasRedo = redoAvailable
+                    layerCuts = layerCuts.toMutableList().also { it[layer] = cutsAfter }
                     dataTick++; tick = System.currentTimeMillis()
                 }
                 busy = ""
                 message = when {
                     failure != null -> "Pezzo non modificato: $failure"
+                    duplicateShiftMs != null -> "Pezzo duplicato ✓"
+                    fadeInMs > 0L || fadeOutMs > 0L -> "Fade applicato ✓"
                     delete -> "Pezzo eliminato ✓ Il resto è rimasto"
-                    else -> "Pezzo modificato ✓ Annulla take per tornare indietro"
+                    else -> "Pezzo modificato ✓"
                 }
             }
         } }
     }
+    fun deletePendingSegment() = applySegmentEdit(delete = true)
 
-    fun deletePendingSegment() =
-        applySegmentEdit(delete = true)
     fun applyZoom(factor: Float, focusLocal: Float = 0.5f) {
         val span = 1f / zoom
         val focusGlobal = windowStart + focusLocal.coerceIn(0f, 1f) * span
@@ -808,6 +971,14 @@ fun EditorScreen(
         val newSpan = 1f / zoom
         windowStart = (focusGlobal - focusLocal.coerceIn(0f, 1f) * newSpan)
             .coerceIn(0f, 1f - newSpan)
+    }
+    fun scrollTimeline(deltaFraction: Float) {
+        if (!deltaFraction.isFinite()) return
+        val span = 1f / zoom
+        // Trascinare a sinistra mostra il contenuto successivo; il
+        // playhead resta fermo e può essere spostato dal righello.
+        windowStart = (windowStart - deltaFraction * span)
+            .coerceIn(0f, 1f - span)
     }
     val posMs = engine.positionMs(); val durMs = engine.durationMs()
     val spanFrac = 1f / zoom
@@ -992,8 +1163,8 @@ fun EditorScreen(
                         Text("${"%.1f".format(zoom)}x", color = Color.White,
                             fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         SmallBtn("+ Zoom") { applyZoom(2f) }
-                        Text("o pizzica la timeline", color = Grey,
-                            fontSize = 11.sp)
+                        Text("Trascina per scorrere · pizzica per zoom",
+                            color = Grey, fontSize = 11.sp)
                     }
                     val totalFramesTl = durMs * Logic.SAMPLE_RATE / 1000
                     val winFrom = (windowStart * totalFramesTl).toLong()
@@ -1003,8 +1174,8 @@ fun EditorScreen(
                         val layerData = engine.layers[layer]
                         // In cache: niente scan dell'intero layer a ogni
                         // ricomposizione (tick, slider, zoom) = niente lag.
-                        val laneSegments = remember(layerData) {
-                            layerData?.let { Logic.findSegments(it) }
+                        val laneSegments = remember(layerData, layerCuts[layer]) {
+                            layerData?.let { Logic.findSegments(it, hardCuts = layerCuts[layer]) }
                                 ?: emptyList()
                         }
                         val savedLanePeaks = remember(layerData, winFrom, winTo) {
@@ -1051,6 +1222,7 @@ fun EditorScreen(
                                 engine.seekMs(((windowStart + it * spanFrac) * durMs).toLong())
                                 tick = System.currentTimeMillis() } },
                             onZoom = { factor, focus -> applyZoom(factor, focus) },
+                            onScroll = { delta -> scrollTimeline(delta) },
                             onMute = {
                                 if (engine.mix.layerLock.getOrElse(layer) { false }) {
                                     message = "${Logic.voiceName(layer)} bloccata 🔒"
@@ -1088,6 +1260,7 @@ fun EditorScreen(
                             engine.seekMs(((windowStart + it * spanFrac) * durMs).toLong())
                             tick = System.currentTimeMillis() } },
                         onZoom = { factor, focus -> applyZoom(factor, focus) },
+                        onScroll = { delta -> scrollTimeline(delta) },
                         onMute = {
                             engine.mix.beatMute = !engine.mix.beatMute
                             dataTick++; autosave()
@@ -1105,6 +1278,14 @@ fun EditorScreen(
                                     .getOrElse(expandedLayer) { false }) {
                                 layerVol = it
                                 engine.mix.layerVol[expandedLayer] = it
+                                autosave()
+                            }
+                        }
+                        MixSlider("Pan ${Logic.voiceName(expandedLayer)} · L / R",
+                            (engine.mix.layerPan[expandedLayer] + 1f) * 50f) {
+                            if (!engine.mix.layerLock.getOrElse(expandedLayer) { false }) {
+                                engine.mix.layerPan[expandedLayer] = (it / 50f - 1f)
+                                    .coerceIn(-1f, 1f)
                                 autosave()
                             }
                         }
@@ -1132,13 +1313,15 @@ fun EditorScreen(
                                             "file voce non eliminato"
                                         }
                                         store.clearCheckpointAsync(project.id, layer)
+                                        store.writeCuts(project.id, layer, emptyList())
                                     }
                                     withContext(Dispatchers.Main) {
                                         if (result.isSuccess &&
                                             engine.activeProjectId == project.id) {
                                             engine.layers[layer] = null
                                             engine.layerPeaks[layer] = null
-                                            hasUndo = true; dataTick++
+                                            layerCuts = layerCuts.toMutableList().also { it[layer] = emptyList() }
+                                            hasUndo = true; hasRedo = false; dataTick++
                                             message = "Take eliminato ✓ " +
                                                 "Annulla take lo ripristina"
                                         } else if (result.isFailure) {
@@ -1157,16 +1340,18 @@ fun EditorScreen(
                                 val layer = selectedLayer
                                 busy = "Annullo…"
                                 appScope.launch(Dispatchers.IO) {
-                                    val result = runCatching {
-                                        store.applyUndo(project.id, layer)
-                                    }
+                                    val result = runCatching { store.applyUndo(project.id, layer) }
+                                    val cuts = withContext(Dispatchers.IO) { store.readCuts(project.id, layer) }
                                     withContext(Dispatchers.Main) {
                                         if (result.isSuccess &&
                                             engine.activeProjectId == project.id) {
                                             engine.layers[layer] = result.getOrNull()
                                             engine.layerPeaks[layer] =
                                                 engine.layerPeaksFor(layer)
-                                            hasUndo = false; dataTick++
+                                            layerCuts = layerCuts.toMutableList().also { it[layer] = cuts }
+                                            hasUndo = store.hasUndo(project.id, layer)
+                                            hasRedo = store.hasRedo(project.id, layer)
+                                            dataTick++
                                             message = "Take ripristinato ✓"
                                         } else if (result.isFailure) {
                                             message = "Annulla non riuscito: " +
@@ -1177,11 +1362,37 @@ fun EditorScreen(
                                 }
                             }
                         }
+                        if (hasRedo) SmallBtn("Ripeti take") {
+                            if (engine.mix.layerLock.getOrElse(selectedLayer) { false }) {
+                                message = "${Logic.voiceName(selectedLayer)} bloccata 🔒"
+                            } else if (!engine.recording && !savingTake && busy.isBlank()) {
+                                val layer = selectedLayer
+                                busy = "Ripristino…"
+                                appScope.launch(Dispatchers.IO) {
+                                    val result = runCatching { store.applyRedo(project.id, layer) }
+                                    val cuts = withContext(Dispatchers.IO) { store.readCuts(project.id, layer) }
+                                    val undo = withContext(Dispatchers.IO) { store.hasUndo(project.id, layer) }
+                                    val redo = withContext(Dispatchers.IO) { store.hasRedo(project.id, layer) }
+                                    withContext(Dispatchers.Main) {
+                                        if (result.isSuccess && engine.activeProjectId == project.id) {
+                                            engine.layers[layer] = result.getOrNull()
+                                            engine.layerPeaks[layer] = engine.layerPeaksFor(layer)
+                                            layerCuts = layerCuts.toMutableList().also { it[layer] = cuts }
+                                            hasUndo = undo; hasRedo = redo; dataTick++
+                                            message = "Modifica ripristinata ✓"
+                                        } else if (result.isFailure) {
+                                            message = "Ripristino non riuscito: ${result.exceptionOrNull()?.message}"
+                                        }
+                                        busy = ""
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // Mix: solo volumi. Beat, layer scelto, monitor pulito.
+            // Mix: solo controlli essenziali, senza effetti vocali.
             if (tab == 1) Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
                 .clip(RoundedCornerShape(14.dp)).background(Panel).padding(horizontal = 12.dp, vertical = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1215,6 +1426,28 @@ fun EditorScreen(
                 MixSlider("Monitor cuffie", monitorVol) {
                     monitorVol = it; engine.mix.monitorVol = it; autosave()
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Compensazione registrazione: ${engine.mix.recordOffsetMs} ms " +
+                            "(positivo = anticipa la take)",
+                        color = Grey, fontSize = 12.sp,
+                        modifier = Modifier.weight(1f))
+                    if (engine.mix.recordOffsetMs != 0) {
+                        TextButton(onClick = {
+                            engine.mix.recordOffsetMs = 0; autosave(); dataTick++
+                        }) { Text("Azzera", color = Blue, fontSize = 12.sp) }
+                    }
+                }
+                Slider(
+                    value = (engine.mix.recordOffsetMs + 300) / 4f,
+                    onValueChange = { value ->
+                        engine.mix.recordOffsetMs = (value * 4f - 300f)
+                            .roundToInt().coerceIn(-300, 300)
+                        autosave()
+                    },
+                    valueRange = 0f..150f,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 }
             }
 
@@ -1237,7 +1470,7 @@ fun EditorScreen(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             val lat = remember(dataTick, engine.recording) { engine.latencyInfo() }
             if (!compact && tab == 1) Text(
-                "Monitor voce pulita, latenza stimata ~${lat.estimatedMonitorMs.toInt()} ms" +
+                "Latenza monitor stimata ~${lat.estimatedMonitorMs.toInt()} ms (stima buffer)" +
                     " · cuffie cablate: ${if (lat.wiredHeadphones) "sì" else "no"}" +
                     " · underrun ${lat.underruns}",
                 color = Grey, fontSize = 11.sp,
@@ -1382,7 +1615,7 @@ fun EditorScreen(
         AlertDialog(
             onDismissRequest = { pendingDeleteSegment = null },
             containerColor = Panel,
-            title = { Text("Modifica pezzo", color = Color.White) },
+            title = { Text("Modifica clip", color = Color.White) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -1417,13 +1650,25 @@ fun EditorScreen(
                     }
                     MixSlider("Volume pezzo", pieceVol) { pieceVol = it }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SmallBtn("Dividi qui") { splitPendingSegmentAtPlayhead() }
                         SmallBtn("▶ Vai al pezzo") {
                             pendingDeleteSegment = null
                             engine.pause()
                             engine.seekMs(start * 1000 / Logic.SAMPLE_RATE)
                             tick = System.currentTimeMillis()
                         }
-                        SmallBtn("🗑 Elimina pezzo") { deletePendingSegment() }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SmallBtn("Duplica dopo") {
+                            // Dopo la fine del pezzo: +1 s fisso si
+                            // sovrapporrebbe a ogni clip più lungo di 1 s.
+                            applySegmentEdit(
+                                duplicateShiftMs = durMsPiece + 100L)
+                        }
+                        SmallBtn("Fade 80ms") {
+                            applySegmentEdit(fadeInMs = 80L, fadeOutMs = 80L)
+                        }
+                        SmallBtn("🗑 Elimina") { deletePendingSegment() }
                     }
                 }
             },
@@ -1450,10 +1695,12 @@ fun EditorScreen(
             title = { Text("Esporta", color = Color.White) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ExportBtn("Traccia completa MP3") { export(mp3 = true, voiceOnly = false) }
-                    ExportBtn("Traccia completa WAV") { export(mp3 = false, voiceOnly = false) }
-                    ExportBtn("Solo voce MP3") { export(mp3 = true, voiceOnly = true) }
-                    ExportBtn("Solo voce WAV") { export(mp3 = false, voiceOnly = true) }
+                    ExportBtn("Salva traccia MP3") { export(mp3 = true, voiceOnly = false) }
+                    ExportBtn("Salva traccia WAV") { export(mp3 = false, voiceOnly = false) }
+                    ExportBtn("Salva solo voce MP3") { export(mp3 = true, voiceOnly = true) }
+                    ExportBtn("Salva solo voce WAV") { export(mp3 = false, voiceOnly = true) }
+                    ExportBtn("Condividi traccia MP3") { export(mp3 = true, voiceOnly = false, share = true) }
+                    ExportBtn("Condividi traccia WAV") { export(mp3 = false, voiceOnly = false, share = true) }
                 }
             },
             confirmButton = {
@@ -1676,16 +1923,15 @@ fun LaneRow(
     onExpand: (() -> Unit)? = null,
     segments: List<Logic.Segment> = emptyList(),
     onZoom: ((Float, Float) -> Unit)? = null,
+    onScroll: ((Float) -> Unit)? = null,
     onLock: (() -> Unit)? = null,
     onSolo: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current.density
-    // Dopo un pinch/drag il rilascio non deve diventare un tap che
-    // apre "elimina pezzo": zoom sicuro davvero.
-    val lastTransformAt = remember { mutableLongStateOf(0L) }
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnZoom by rememberUpdatedState(onZoom)
+    val currentOnScroll by rememberUpdatedState(onScroll)
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)
         .clip(RoundedCornerShape(12.dp))
         .background(if (locked) Color(0xFF1B2410)
@@ -1739,46 +1985,50 @@ fun LaneRow(
         }
         Box(Modifier.fillMaxWidth().height(if (expanded) 210.dp else 84.dp)
             .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    if (System.currentTimeMillis() -
-                        lastTransformAt.longValue < 350) return@detectTapGestures
-                    val f = (offset.x / size.width).coerceIn(0f, 1f)
-                    val tap = currentOnTap
-                    if (tap != null) tap(f) else currentOnSeek(f)
-                }
-            }
-            .pointerInput(Unit) {
-                detectTransformGestures { centroid, pan, zoomChange, _ ->
-                    lastTransformAt.longValue = System.currentTimeMillis()
-                    val zoomCb = currentOnZoom
-                    if (zoomCb != null &&
-                        (zoomChange > 1.02f || zoomChange < 0.98f)) {
-                        zoomCb(zoomChange,
-                            (centroid.x / size.width).coerceIn(0f, 1f))
-                    } else if (pan.x != 0f) {
-                        currentOnSeek(
-                            (centroid.x / size.width).coerceIn(0f, 1f))
+                // Un solo recognizer evita che tap e trasformazione si
+                // consumino a vicenda gli eventi: tap = selezione/seek,
+                // trascinamento orizzontale = scroll, due dita = zoom.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var horizontalTravel = 0f
+                    var dragged = false
+                    var multiTouch = false
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.size >= 2) {
+                            multiTouch = true
+                            val zoomChange = event.calculateZoom()
+                            val centroid = event.calculateCentroid(useCurrent = true)
+                            val pan = event.calculatePan()
+                            if (zoomChange > 1.005f || zoomChange < 0.995f) {
+                                currentOnZoom?.invoke(zoomChange,
+                                    (centroid.x / size.width).coerceIn(0f, 1f))
+                            }
+                            if (kotlin.math.abs(pan.x) > 0.5f) {
+                                currentOnScroll?.invoke(pan.x / size.width)
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else if (pressed.size == 1 && !multiTouch) {
+                            val change = pressed.first()
+                            val delta = change.position - change.previousPosition
+                            horizontalTravel += delta.x
+                            if (!dragged &&
+                                kotlin.math.abs(horizontalTravel) > viewConfiguration.touchSlop) {
+                                dragged = true
+                            }
+                            if (dragged) {
+                                currentOnScroll?.invoke(delta.x / size.width)
+                                change.consume()
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                    if (!dragged && !multiTouch) {
+                        val f = (down.position.x / size.width).coerceIn(0f, 1f)
+                        val tap = currentOnTap
+                        if (tap != null) tap(f) else currentOnSeek(f)
                     }
                 }
-            }
-            .pointerInput(Unit) {
-                // Trascina la barra bianca col dito sul punto preciso.
-                detectDragGestures(
-                    onDragStart = { offset ->
-                        lastTransformAt.longValue =
-                            System.currentTimeMillis()
-                        currentOnSeek(
-                            (offset.x / size.width).coerceIn(0f, 1f))
-                    },
-                    onDrag = { change, _ ->
-                        change.consume()
-                        lastTransformAt.longValue =
-                            System.currentTimeMillis()
-                        currentOnSeek(
-                            (change.position.x / size.width)
-                                .coerceIn(0f, 1f))
-                    },
-                )
             }) {
             Canvas(Modifier.fillMaxSize()) {
                 val midY = size.height / 2

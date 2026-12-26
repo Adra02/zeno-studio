@@ -32,53 +32,125 @@ class ProjectStore(context: Context) {
         Thread(r, "studio-save").apply { isDaemon = true }
     }
 
-    fun dir(id: String) = File(base, id).apply { mkdirs() }
+    fun dir(id: String): File {
+        requireValidId(id)
+        val root = base.canonicalFile
+        val folder = File(root, id).canonicalFile
+        require(folder.parentFile == root) { "Percorso progetto non valido" }
+        if (!folder.exists()) check(folder.mkdirs()) { "Cartella progetto non creata" }
+        return folder
+    }
     fun beatFile(id: String) = File(dir(id), "beat.bin")
     fun beatCacheFile(id: String) = File(dir(id), "beat.pcm")
-    fun layerFile(id: String, layer: Int) = File(dir(id), "layer$layer.wav")
-    fun layerBackup(id: String, layer: Int) = File(dir(id), "layer$layer.bak.wav")
-    private fun undoMarker(id: String, layer: Int) = File(dir(id), "layer$layer.undo")
+    private fun checkedLayer(layer: Int): Int {
+        require(layer in 0 until Logic.LAYERS) { "Voce non valida" }
+        return layer
+    }
+    fun layerFile(id: String, layer: Int) = File(dir(id), "layer${checkedLayer(layer)}.wav")
+    fun layerBackup(id: String, layer: Int) = File(dir(id), "layer${checkedLayer(layer)}.bak.wav")
+    private fun undoMarker(id: String, layer: Int) = File(dir(id), "layer${checkedLayer(layer)}.undo")
+    private fun redoBackup(id: String, layer: Int) = File(dir(id), "layer${checkedLayer(layer)}.redo.wav")
+    private fun redoMarker(id: String, layer: Int) = File(dir(id), "layer${checkedLayer(layer)}.redo")
+    private fun cutsFile(id: String, layer: Int) = File(dir(id), "layer${checkedLayer(layer)}.cuts")
+    private fun undoCutsFile(id: String, layer: Int) = File(dir(id), "layer${checkedLayer(layer)}.undo.cuts")
+    private fun redoCutsFile(id: String, layer: Int) = File(dir(id), "layer${checkedLayer(layer)}.redo.cuts")
+
+    // Compatibilità dati: accetta anche ID legacy, purché siano un solo
+    // segmento sicuro. Il controllo canonicale sotto impedisce traversal.
+    private fun validId(id: String): Boolean =
+        id.length in 1..80 && id != "." && id != ".." &&
+            id.all { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }
+
+    private fun requireValidId(id: String) {
+        require(validId(id)) { "Identificativo progetto non valido" }
+    }
 
     /** Lista leggera: solo meta, il testo si carica aprendo il progetto. */
     fun list(): List<StudioProject> =
-        base.listFiles()?.filter { it.isDirectory }?.mapNotNull { loadMeta(it.name) }
+        base.listFiles()?.filter { it.isDirectory && it.canonicalFile.parentFile == base.canonicalFile }
+            ?.mapNotNull { loadMeta(it.name) }
             ?.sortedByDescending { it.updatedAt } ?: emptyList()
 
     fun create(title: String = "Nuova traccia"): StudioProject {
-        val id = "s" + System.currentTimeMillis().toString(36) +
-            (0..9999).random().toString().padStart(4, '0')
-        val p = StudioProject(id, title)
+        var id: String
+        do {
+            id = "s" + System.currentTimeMillis().toString(36) +
+                (0..9999).random().toString().padStart(4, '0')
+        } while (File(base, id).exists())
+        val p = StudioProject(id, title.trim().take(60).ifBlank { "Nuova traccia" })
         save(p, MixSettings())
         return p
     }
 
+    /** Duplica progetto, beat, voci, testo e impostazioni senza condividere file. Solo IO. */
+    fun duplicate(id: String): StudioProject {
+        requireValidId(id)
+        val source = File(base, id).canonicalFile
+        require(source.parentFile == base.canonicalFile && source.isDirectory) {
+            "Progetto non trovato"
+        }
+        require(File(source, "meta.properties").isFile) { "Progetto non trovato" }
+        var newId: String
+        do {
+            newId = "s" + System.currentTimeMillis().toString(36) +
+                (0..9999).random().toString().padStart(4, '0')
+        } while (File(base, newId).exists())
+        val destination = File(base, newId)
+        try {
+            source.copyRecursively(destination, overwrite = false)
+            destination.listFiles()?.filter { f ->
+                f.name.endsWith(".undo") || f.name.endsWith(".redo") ||
+                    f.name.endsWith(".bak.wav") || f.name.endsWith(".redo.wav") ||
+                    f.name.endsWith(".undo.cuts") || f.name.endsWith(".redo.cuts") ||
+                    (f.name.startsWith("layer") && f.name.contains(".cp") && f.name.endsWith(".wav"))
+            }?.forEach { it.delete() }
+            val copy = load(newId) ?: throw IllegalStateException("Copia progetto non leggibile")
+            copy.title = (copy.title.removeSuffix(" (copia)").take(52) + " (copia)")
+                .take(60)
+            val mix = MixSettings()
+            loadMix(newId, mix)
+            save(copy, mix)
+            return load(newId) ?: copy
+        } catch (e: Exception) {
+            destination.deleteRecursively()
+            throw e
+        }
+    }
+
     private fun readMeta(id: String): Properties {
+        requireValidId(id)
         val meta = Properties()
-        val mf = File(File(base, id), "meta.properties")
+        val folder = File(base.canonicalFile, id).canonicalFile
+        require(folder.parentFile == base.canonicalFile) { "Percorso progetto non valido" }
+        val mf = File(folder, "meta.properties")
         if (mf.isFile) runCatching { mf.inputStream().use { meta.load(it) } }
         return meta
     }
 
     fun loadMeta(id: String): StudioProject? {
-        if (id in deleted) return null
+        if (!validId(id) || id in deleted) return null
+        // Cartelle-symlink o percorsi non diretti non sono progetti validi.
+        val folder = runCatching { File(base, id).canonicalFile }.getOrNull() ?: return null
+        if (folder.parentFile != base.canonicalFile) return null
         // Senza meta non è un progetto (cartella residua): niente fantasmi.
-        if (!File(File(base, id), "meta.properties").isFile) return null
+        if (!File(folder, "meta.properties").isFile) return null
         val meta = readMeta(id)
         return StudioProject(
             id = id,
             title = meta.getProperty("title", "Traccia"),
             beatName = meta.getProperty("beatName", ""),
             updatedAt = meta.getProperty("updatedAt", "0").toLongOrNull() ?: 0L,
-            hasLyrics = File(File(base, id), "lyrics.txt")
+            hasLyrics = File(folder, "lyrics.txt")
                 .let { it.isFile && it.length() > 0 },
         )
     }
 
     /** Progetto completo col testo. Chiamare da IO. */
     fun load(id: String): StudioProject? {
+        if (!validId(id)) return null
         val p = loadMeta(id) ?: return null
         p.lyrics = runCatching {
-            File(File(base, id), "lyrics.txt").readText(Charsets.UTF_8)
+            File(dir(id), "lyrics.txt").readText(Charsets.UTF_8)
         }.getOrDefault("")
         return p
     }
@@ -88,18 +160,21 @@ class ProjectStore(context: Context) {
         if (p.id in deleted) return
         mix.sanitize()
         val d = dir(p.id)
-        // Mai azzerare il testo su disco con un salvataggio vuoto:
-        // la lista progetti e' leggera (lyrics="") e un autosave in
-        // gara con il caricamento non deve cancellare il testo vero.
-        val existing = runCatching {
-            File(d, "lyrics.txt").readText(Charsets.UTF_8)
+        // Il testo importato è in sola lettura in Studio: un save vuoto
+        // è una gara/caricamento parziale, mai una cancellazione voluta.
+        val lyricsFile = File(d, "lyrics.txt")
+        val existingLyrics = runCatching {
+            if (lyricsFile.isFile) lyricsFile.readText(Charsets.UTF_8) else ""
         }.getOrDefault("")
-        val toWrite = Logic.lyricsToSave(p.lyrics, existing)
+        val lyricsToWrite = Logic.lyricsToSave(p.lyrics, existingLyrics)
         val tmp = File(d, "lyrics.txt." + System.nanoTime() + ".tmp")
-        tmp.writeText(toWrite, Charsets.UTF_8)
-        if (!tmp.renameTo(File(d, "lyrics.txt"))) {
-            tmp.copyTo(File(d, "lyrics.txt"), overwrite = true); tmp.delete()
-        }
+        try {
+            tmp.writeText(lyricsToWrite, Charsets.UTF_8)
+            if (!tmp.renameTo(lyricsFile)) {
+                tmp.copyTo(lyricsFile, overwrite = true)
+                check(lyricsFile.length() == tmp.length()) { "Testo salvato in modo incompleto" }
+            }
+        } finally { tmp.delete() }
         val meta = Properties()
         meta.setProperty("title", p.title)
         meta.setProperty("beatName", p.beatName)
@@ -107,6 +182,7 @@ class ProjectStore(context: Context) {
         meta.setProperty("beatVol", mix.beatVol.toString())
         for (i in 0 until Logic.LAYERS) {
             meta.setProperty("layerVol$i", mix.layerVol[i].toString())
+            meta.setProperty("layerPan$i", mix.layerPan[i].toString())
             meta.setProperty("layerMute$i", mix.layerMute[i].toString())
             meta.setProperty("layerLock$i", mix.layerLock[i].toString())
             meta.setProperty("layerSolo$i", mix.layerSolo[i].toString())
@@ -117,11 +193,19 @@ class ProjectStore(context: Context) {
         meta.setProperty("countIn", mix.countIn.toString())
         meta.setProperty("selectedLayer", mix.selectedLayer.toString())
         meta.setProperty("voiceCount", mix.voiceCount.toString())
+        meta.setProperty("recordOffsetMs", mix.recordOffsetMs.toString())
+        meta.setProperty("loopStartFrame", mix.loopStartFrame.toString())
+        meta.setProperty("loopEndFrame", mix.loopEndFrame.toString())
+        meta.setProperty("loopEnabled", mix.loopEnabled.toString())
+        val metaFile = File(d, "meta.properties")
         val mtmp = File(d, "meta.properties." + System.nanoTime() + ".tmp")
-        mtmp.outputStream().use { meta.store(it, "studio") }
-        if (!mtmp.renameTo(File(d, "meta.properties"))) {
-            mtmp.copyTo(File(d, "meta.properties"), overwrite = true); mtmp.delete()
-        }
+        try {
+            mtmp.outputStream().use { meta.store(it, "studio") }
+            if (!mtmp.renameTo(metaFile)) {
+                mtmp.copyTo(metaFile, overwrite = true)
+                check(metaFile.length() == mtmp.length()) { "Impostazioni salvate in modo incompleto" }
+            }
+        } finally { mtmp.delete() }
     }
 
     /** Autosave: accodato, il main thread non aspetta mai. */
@@ -153,6 +237,8 @@ class ProjectStore(context: Context) {
         into.beatVol = f("beatVol", into.beatVol)
         for (i in 0 until Logic.LAYERS) {
             into.layerVol[i] = f("layerVol$i", into.layerVol[i])
+            into.layerPan[i] = f("layerPan$i", into.layerPan[i])
+                .coerceIn(-1f, 1f)
             into.layerMute[i] = meta.getProperty("layerMute$i")
                 ?.toBooleanStrictOrNull() ?: into.layerMute[i]
             into.layerLock[i] = meta.getProperty("layerLock$i")
@@ -168,20 +254,29 @@ class ProjectStore(context: Context) {
         into.countIn = meta.getProperty("countIn")?.toBooleanStrictOrNull() ?: into.countIn
         into.selectedLayer = meta.getProperty("selectedLayer")?.toIntOrNull()
             ?.coerceIn(0, Logic.LAYERS - 1) ?: into.selectedLayer
+        into.recordOffsetMs = meta.getProperty("recordOffsetMs")?.toIntOrNull() ?: 0
         into.voiceCount = meta.getProperty("voiceCount")?.toIntOrNull()
             ?: if ((2 until Logic.LAYERS).any { layerFile(id, it).isFile &&
                     layerFile(id, it).length() > 44 }) {
                 (2 until Logic.LAYERS).last { layerFile(id, it).isFile &&
                     layerFile(id, it).length() > 44 } + 1
             } else Logic.DEFAULT_VOICES
+        into.loopStartFrame = meta.getProperty("loopStartFrame")?.toLongOrNull() ?: -1L
+        into.loopEndFrame = meta.getProperty("loopEndFrame")?.toLongOrNull() ?: -1L
+        into.loopEnabled = meta.getProperty("loopEnabled")?.toBooleanStrictOrNull() ?: false
         into.sanitize()
     }
 
     /** Eliminazione accodata dopo gli autosave pendenti, con tombstone. */
     fun delete(id: String, onDone: (() -> Unit)? = null) {
+        if (!validId(id)) { onDone?.invoke(); return }
         deleted += id
         saveExecutor.execute {
-            runCatching { File(base, id).deleteRecursively() }
+            runCatching {
+                val root = base.canonicalFile
+                val target = File(root, id).canonicalFile
+                if (target.parentFile == root) target.deleteRecursively()
+            }
             onDone?.invoke()
         }
     }
@@ -199,8 +294,10 @@ class ProjectStore(context: Context) {
     /** Scrittura checkpoint in coda seriale: clear dopo write, mai prima. */
     fun checkpointAsync(id: String, layer: Int, start: Long,
                         samples: ShortArray) {
-        if (samples.isEmpty() || id in deleted) return
+        if (samples.isEmpty() || id in deleted || !validId(id) ||
+            layer !in 0 until Logic.LAYERS) return
         checkpointExecutor.execute {
+            if (id in deleted) return@execute
             runCatching {
                 val dest = File(dir(id), "layer$layer.cp$start.wav")
                 Wav.writeMono(dest, samples)
@@ -211,13 +308,16 @@ class ProjectStore(context: Context) {
     }
 
     fun clearCheckpointAsync(id: String, layer: Int) {
+        if (!validId(id) || layer !in 0 until Logic.LAYERS || id in deleted) return
         checkpointExecutor.execute {
+            if (id in deleted) return@execute
             runCatching { checkpointFiles(id, layer).forEach { it.delete() } }
         }
     }
 
     /** Checkpoint da recuperare (start, campioni) o null. Solo IO. */
     fun readCheckpoint(id: String, layer: Int): Pair<Long, ShortArray>? {
+        if (!validId(id) || layer !in 0 until Logic.LAYERS) return null
         val file = checkpointFiles(id, layer)
             .maxByOrNull { it.lastModified() } ?: return null
         val start = file.name.removePrefix("layer$layer.cp")
@@ -228,46 +328,151 @@ class ProjectStore(context: Context) {
     }
 
     fun clearCheckpoint(id: String, layer: Int) {
+        if (!validId(id) || layer !in 0 until Logic.LAYERS) return
         runCatching { checkpointFiles(id, layer).forEach { it.delete() } }
     }
 
-    // --- Annulla take: backup del layer prima dell'ultimo take/elimina ---
-    fun hasUndo(id: String, layer: Int): Boolean = undoMarker(id, layer).isFile
+    /** Confini di clip creati dall'utente, separati dai campioni audio. */
+    fun readCuts(id: String, layer: Int): List<Long> {
+        checkLayer(layer)
+        val file = cutsFile(id, layer)
+        if (!file.isFile || file.length() > 64 * 1024) return emptyList()
+        return runCatching {
+            file.readLines().asSequence().mapNotNull { it.trim().toLongOrNull() }
+                .filter { it > 0L }.distinct().sorted().take(2000).toList()
+        }.getOrDefault(emptyList())
+    }
 
-    /** Da chiamare su IO prima di sovrascrivere/eliminare un layer. */
-    fun stashUndo(id: String, layer: Int, previous: ShortArray?) {
-        if (previous != null && previous.isNotEmpty()) {
-            Wav.writeMono(layerBackup(id, layer), previous)
-            undoMarker(id, layer).writeText("file")
+    private fun writeCutFile(file: File, cuts: List<Long>) {
+        if (cuts.isEmpty()) {
+            check(!file.exists() || file.delete()) { "Metadati clip non eliminati" }
+            return
+        }
+        val parent = file.parentFile ?: throw IllegalStateException("Cartella clip non valida")
+        check(parent.isDirectory || parent.mkdirs()) { "Cartella clip non creata" }
+        val tmp = File(parent, file.name + "." + System.nanoTime() + ".tmp")
+        val bytes = cuts.joinToString("\n").toByteArray(Charsets.US_ASCII)
+        try {
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(bytes)
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                check(file.length() == bytes.size.toLong()) {
+                    "Metadati clip salvati in modo incompleto"
+                }
+            }
+        } finally { tmp.delete() }
+    }
+
+    fun writeCuts(id: String, layer: Int, cuts: List<Long>) {
+        checkLayer(layer)
+        val safe = cuts.asSequence().filter { it > 0L }.distinct().sorted()
+            .take(2000).toList()
+        writeCutFile(cutsFile(id, layer), safe)
+    }
+
+    private fun saveCutHistory(file: File, cuts: List<Long>) {
+        writeCutFile(file, cuts.asSequence().filter { it > 0L }.distinct()
+            .sorted().take(2000).toList())
+    }
+
+    private fun readCutHistory(file: File): List<Long> = runCatching {
+        if (!file.isFile || file.length() > 64 * 1024) emptyList()
+        else file.readLines().mapNotNull { it.trim().toLongOrNull() }
+            .filter { it > 0L }.distinct().sorted().take(2000)
+    }.getOrDefault(emptyList())
+
+    // --- Undo/redo a un livello: backup atomico prima di ogni modifica. ---
+    fun hasUndo(id: String, layer: Int): Boolean = undoMarker(id, layer).isFile
+    fun hasRedo(id: String, layer: Int): Boolean = redoMarker(id, layer).isFile
+
+    private fun checkLayer(layer: Int) {
+        require(layer in 0 until Logic.LAYERS) { "Voce non valida" }
+    }
+
+    private fun writeHistoryState(backup: File, marker: File, samples: ShortArray?) {
+        if (samples != null && samples.isNotEmpty()) {
+            Wav.writeMono(backup, samples)
+            marker.writeText("file")
         } else {
-            layerBackup(id, layer).delete()
-            undoMarker(id, layer).writeText("empty")
+            backup.delete()
+            marker.writeText("empty")
         }
     }
 
-    /** Ripristina il layer com'era prima dell'ultimo take. Solo IO. */
+    /** Da chiamare su IO prima di sovrascrivere/eliminare un layer. */
+    fun stashUndo(id: String, layer: Int, previous: ShortArray?) {
+        checkLayer(layer)
+        writeHistoryState(layerBackup(id, layer), undoMarker(id, layer), previous)
+        saveCutHistory(undoCutsFile(id, layer), readCuts(id, layer))
+        // Una nuova modifica invalida la diramazione redo precedente.
+        redoBackup(id, layer).delete()
+        redoMarker(id, layer).delete()
+        redoCutsFile(id, layer).delete()
+    }
+
+    /** Ripristina il layer com'era prima dell'ultima modifica e prepara Redo. */
     fun applyUndo(id: String, layer: Int): ShortArray? {
+        checkLayer(layer)
         val marker = undoMarker(id, layer)
         val kind = runCatching { marker.readText().trim() }.getOrDefault("")
-        return when (kind) {
-            "file" -> {
-                val restored = runCatching { Wav.readMono(layerBackup(id, layer)) }
-                    .getOrDefault(ShortArray(0))
-                if (restored.isEmpty()) {
-                    // Backup mancante/rovinato: mai cancellare il take attuale.
-                    marker.delete()
-                    runCatching { Wav.readMono(layerFile(id, layer)) }
-                        .getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
-                } else {
-                    marker.delete(); layerBackup(id, layer).delete()
-                    Wav.writeMono(layerFile(id, layer), restored); restored
-                }
-            }
-            "empty" -> { marker.delete(); layerFile(id, layer).delete(); null }
-            // Marker corrotto/sconosciuto: non toccare niente.
-            else -> runCatching { Wav.readMono(layerFile(id, layer)) }
+        if (kind !in setOf("file", "empty")) {
+            return runCatching { Wav.readMono(layerFile(id, layer)) }
                 .getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
         }
+        val restored = if (kind == "file")
+            runCatching { Wav.readMono(layerBackup(id, layer)) }
+                .getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
+        else null
+        if (kind == "file" && restored == null) {
+            throw IllegalStateException("Backup Undo non leggibile: take attuale intatto")
+        }
+        val current = runCatching { Wav.readMono(layerFile(id, layer)) }
+            .getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
+        writeHistoryState(redoBackup(id, layer), redoMarker(id, layer), current)
+        saveCutHistory(redoCutsFile(id, layer), readCuts(id, layer))
+        writeCuts(id, layer, readCutHistory(undoCutsFile(id, layer)))
+        if (restored == null) {
+            layerFile(id, layer).delete()
+        } else {
+            Wav.writeMono(layerFile(id, layer), restored)
+        }
+        marker.delete(); layerBackup(id, layer).delete()
+        undoCutsFile(id, layer).delete()
+        return restored
+    }
+
+    /** Ripristina l'ultimo stato annullato e prepara nuovamente Undo. */
+    fun applyRedo(id: String, layer: Int): ShortArray? {
+        checkLayer(layer)
+        val marker = redoMarker(id, layer)
+        val kind = runCatching { marker.readText().trim() }.getOrDefault("")
+        if (kind !in setOf("file", "empty")) {
+            return runCatching { Wav.readMono(layerFile(id, layer)) }
+                .getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
+        }
+        val restored = if (kind == "file")
+            runCatching { Wav.readMono(redoBackup(id, layer)) }
+                .getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
+        else null
+        if (kind == "file" && restored == null) {
+            throw IllegalStateException("Backup Redo non leggibile: take attuale intatto")
+        }
+        val current = runCatching { Wav.readMono(layerFile(id, layer)) }
+            .getOrDefault(ShortArray(0)).takeIf { it.isNotEmpty() }
+        writeHistoryState(layerBackup(id, layer), undoMarker(id, layer), current)
+        saveCutHistory(undoCutsFile(id, layer), readCuts(id, layer))
+        writeCuts(id, layer, readCutHistory(redoCutsFile(id, layer)))
+        if (restored == null) {
+            layerFile(id, layer).delete()
+        } else {
+            Wav.writeMono(layerFile(id, layer), restored)
+        }
+        marker.delete(); redoBackup(id, layer).delete()
+        redoCutsFile(id, layer).delete()
+        return restored
     }
 
     fun displayName(uri: Uri): String {
@@ -292,10 +497,11 @@ class ProjectStore(context: Context) {
         }
         dest.parentFile?.mkdirs()
         val tmp = File(dest.parentFile, dest.name + "." + System.nanoTime() + ".tmp")
-        var total = 0L
-        val input = context.contentResolver.openInputStream(uri)
-            ?: throw IllegalStateException("File non leggibile")
+        var committed = false
         try {
+            var total = 0L
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("File non leggibile")
             input.use { ins ->
                 tmp.outputStream().buffered().use { out ->
                     val buf = ByteArray(64 * 1024)
@@ -307,12 +513,19 @@ class ProjectStore(context: Context) {
                     }
                 }
             }
+            require(total > 0) { "File vuoto" }
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                check(dest.length() == total) { "Copia file incompleta" }
+                tmp.delete()
+            }
+            committed = true
+            return total
         } catch (e: java.io.IOException) {
-            tmp.delete(); throw IllegalStateException(friendlyIo(e))
+            throw IllegalStateException(friendlyIo(e), e)
+        } finally {
+            if (!committed) tmp.delete()
         }
-        require(total > 0) { "File vuoto" }
-        if (!tmp.renameTo(dest)) { tmp.copyTo(dest, overwrite = true); tmp.delete() }
-        return total
     }
 
     fun readTextUri(uri: Uri): String {
@@ -342,7 +555,7 @@ class ProjectStore(context: Context) {
                 (runCatching { context.contentResolver.getType(it) }.getOrNull() ?: "")
                     .contains("zip")
         }
-        if (zip != null) return importZip(zip)
+        if (zip != null) return importZip(zip, extraText, subject)
         val p = create(subject?.takeIf { it.isNotBlank() }?.take(60) ?: "Importato")
         try {
             var found = false
@@ -354,6 +567,7 @@ class ProjectStore(context: Context) {
             // EXTRA_TEXT di ZENO e' il testo vero: mai farlo sparire
             // dietro un file vuoto/illeggibile o una classificazione URI.
             if (!extraText.isNullOrBlank()) {
+                
                 p.lyrics = extraText.take(MAX_TEXT_BYTES); found = true
             }
             for (uri in uris) {
@@ -450,20 +664,31 @@ class ProjectStore(context: Context) {
     }
 
     /** Zip progetto: un .txt (testo) + un audio (beat). Solo IO. */
-    fun importZip(uri: Uri): StudioProject {
-        val p = create("Importato")
+    fun importZip(uri: Uri, extraText: String? = null,
+                  subject: String? = null): StudioProject {
+        if (!extraText.isNullOrBlank()) {
+            
+        }
+        val p = create(subject?.takeIf { it.isNotBlank() }?.take(60) ?: "Importato")
         try {
-            var foundText = false; var foundBeat = false; var textSeen = false
+            var foundText = !extraText.isNullOrBlank()
+            var foundBeat = false
+            var textSeen = foundText
+            var zipTextFound = false
+            if (foundText) p.lyrics = extraText.orEmpty().take(MAX_TEXT_BYTES)
             val input = context.contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("Zip non leggibile")
             ZipInputStream(input).use { zip ->
                 var entry = zip.nextEntry
                 var entries = 0; var skippedBytes = 0L
-                while (entry != null && !(foundText && foundBeat)) {
+                // Scorriamo tutte le entry fino ai limiti dichiarati: un
+                // EXTRA_TEXT può essere più corto del .txt nello ZIP e
+                // l'ordine delle entry non deve far perdere la copia piena.
+                while (entry != null) {
                     require(++entries <= 100) { "Zip con troppi file" }
                     val name = entry.name.substringAfterLast('/').lowercase()
                     when {
-                        !entry.isDirectory && name.endsWith(".txt") && !foundText -> {
+                        !entry.isDirectory && name.endsWith(".txt") && !zipTextFound -> {
                             textSeen = true
                             val out = java.io.ByteArrayOutputStream()
                             val buf = ByteArray(32 * 1024); var total = 0
@@ -481,6 +706,7 @@ class ProjectStore(context: Context) {
                             if (fromZip.isNotBlank()) {
                                 p.lyrics = Logic.mergeLyrics(p.lyrics, fromZip)
                                 foundText = true
+                                zipTextFound = true
                                 p.title = Logic.deriveTitle(p.lyrics) ?: p.title
                             }
                         }
@@ -521,6 +747,9 @@ class ProjectStore(context: Context) {
             require(foundText || foundBeat) { "Nello zip non c'è testo né beat" }
             require(!textSeen || foundText) {
                 "Nello zip il file testo è vuoto: riprova con Apri in Studio"
+            }
+            if (p.lyrics.isNotBlank() && subject.isNullOrBlank()) {
+                p.title = Logic.deriveTitle(p.lyrics) ?: p.title
             }
             save(p, MixSettings())
             return p

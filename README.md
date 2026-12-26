@@ -117,3 +117,15 @@ contro dipendenze vere 0 errori/0 warning (android-34 locale,
 compileSdk 35 in CI), 26/26 unit test JVM eseguiti (MP3 vero incluso),
 simulazione import testo+beat/punch/segmento/export OK. Gradle daemon
 bloccato nella VM: APK vero solo da CI/telefono.
+
+0.27.0-prova (vc27): integrazione selettiva revisione ChatGPT del
+codice 0.26. Presi: WAV beat PCM 8/16/24/32-bit/float e multicanale,
+limiti memoria decode, WAV voce rigoroso, scritture atomiche, pan per
+voce, limiter morbido solo bus mix/export, clip dividi/duplica/fade,
+undo/redo con confini clip, duplicazione progetto, condivisione export
+MP3/WAV via FileProvider limitato, import ZIP con testo extra, pause in
+background e dispose audio. Scartati perché contrari alle decisioni:
+rimozione updater/firma stabile/peressi, loop A-B/punch-out automatico,
+wrapper Gradle non ufficiale e shim JAR. Package, firma, dati e
+aggiornamento automatico restano quelli 0.26; testo vuoto non azzera
+mai lyrics.txt. Niente plugin/Auto-Tune.

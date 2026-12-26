@@ -179,10 +179,12 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
     // stesso progetto da ZENO aggiorna testo e beat a schermo, mai
     // la copia vecchia rimasta in memoria.
     var editorSession by remember { mutableStateOf(0) }
-    var updating by remember { mutableStateOf(false) }
-    var updateProgress by remember { mutableStateOf(-1) }
     var lastZenoLaunch by remember { mutableStateOf(0L) }
     val importMutex = remember { Mutex() }
+    // Aggiornamento automatico richiesto: NON rimuovere (la revisione
+    // esterna lo aveva tolto). Controllo avvio + ogni 11 minuti.
+    var updating by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf(-1) }
     val updater = remember { GitHubUpdateChecker(context) }
     var update by remember { mutableStateOf<StudioUpdateInfo?>(null) }
     LaunchedEffect(Unit) {
@@ -191,16 +193,22 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
             kotlinx.coroutines.delay(11 * 60 * 1000L)
         }
     }
+    androidx.compose.runtime.DisposableEffect(engine) {
+        onDispose { engine.dispose() }
+    }
 
     // Schermo spento, chiamata a tutto schermo, cambio app: il take
     // si ferma e si salva subito, mai perso in background.
     val activity = context as? ComponentActivity
     androidx.compose.runtime.DisposableEffect(activity, engine) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP &&
-                engine.recording) {
-                engine.stopRecording(); engine.pause()
-                message = "Registrazione fermata in background: take salvato"
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                if (engine.recording) {
+                    engine.stopRecording(); engine.pause()
+                    message = "Registrazione fermata in background: take salvato"
+                } else if (engine.playing) {
+                    engine.pause()
+                }
             }
         }
         activity?.lifecycle?.addObserver(observer)
@@ -350,6 +358,20 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
                     }
                 }, onError = { message = it })
             },
+            onDuplicate = { id ->
+                appScope.launch(Dispatchers.IO) {
+                    val result = runCatching { store.duplicate(id) }
+                    withContext(Dispatchers.Main) {
+                        if (result.isSuccess) {
+                            message = "Progetto duplicato ✓"
+                            refresh()
+                        } else {
+                            message = "Duplicazione non riuscita: " +
+                                store.friendlyIo(result.exceptionOrNull()!!)
+                        }
+                    }
+                }
+            },
             onOpen = { id ->
                 editorSession++
                 openProject = projects.firstOrNull { it.id == id }
@@ -412,6 +434,7 @@ fun HomeScreen(
     onNew: () -> Unit, onChooseFromZeno: () -> Unit,
     onCheckUpdate: () -> Unit = {},
     onOpen: (String) -> Unit, onDelete: (String) -> Unit,
+    onDuplicate: (String) -> Unit = {},
     onRename: (String, String) -> Unit = { _, _ -> },
 ) {
     var renameTarget by remember { mutableStateOf<StudioProject?>(null) }
@@ -463,6 +486,9 @@ fun HomeScreen(
                             color = Grey, fontSize = 13.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }
+                    TextButton(onClick = { onDuplicate(p.id) }) {
+                        Text("⧉", color = Grey, fontSize = 17.sp)
+                    }
                     TextButton(onClick = { renameTarget = p }) {
                         Text("✎", color = Grey, fontSize = 17.sp)
                     }
@@ -483,7 +509,8 @@ fun HomeScreen(
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(if (versionName.isNotBlank()) "Versione $versionName" else "",
+            Text(if (versionName.isNotBlank()) "Versione $versionName"
+                else "Progetti salvati solo su questo dispositivo",
                 color = Grey, fontSize = 12.sp, modifier = Modifier.weight(1f))
             TextButton(onClick = onCheckUpdate) {
                 Text("Controlla aggiornamenti", color = Blue, fontSize = 13.sp)

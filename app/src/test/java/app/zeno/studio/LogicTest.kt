@@ -74,8 +74,8 @@ class LogicTest {
         Logic.mixBlock(out, 1, 0, shortArrayOf(-30000, -30000), 150f,
             arrayOf(shortArrayOf(-30000), null, null),
             floatArrayOf(150f, 0f, 0f), BooleanArray(3), voiceOnly = false)
-        assertEquals(-32768, out[0].toInt())
-        assertEquals(-32768, out[1].toInt())
+        assertEquals(-32767, out[0].toInt())
+        assertEquals(-32767, out[1].toInt())
     }
 
     @Test fun peaksMonoEStereo() {
@@ -265,12 +265,14 @@ class LogicTest {
             Logic.classifyImport("file", "file", "application/octet-stream"))
     }
 
-    @Test fun salvataggioVuotoNonAzzeraTestoSuDisco() {
-        assertEquals("testo vero", Logic.lyricsToSave("", "testo vero"))
-        assertEquals("nuovo", Logic.lyricsToSave("nuovo", "vecchio"))
-        assertEquals("", Logic.lyricsToSave("", ""))
+    @Test fun mergeLyricsPreservaLaVersionePiuCompleta() {
         assertEquals("testo vero", Logic.mergeLyrics("testo vero", ""))
         assertEquals("testo vero", Logic.mergeLyrics("", "testo vero"))
+        assertEquals("versione completa", Logic.mergeLyrics(
+            "bozza", "versione completa"))
+        // Regressione import ZENO: autosave vuoto non azzera il testo.
+        assertEquals("testo vero", Logic.lyricsToSave("", "testo vero"))
+        assertEquals("nuovo", Logic.lyricsToSave("nuovo", "vecchio"))
     }
 
     @Test fun binarioNonDiventaTesto() {
@@ -404,11 +406,77 @@ class LogicTest {
         // Taglia fine + volume 200 anti-clipping.
         val loud = Logic.editSegment(shortArrayOf(20000, 20000, 7),
             Logic.Segment(0, 2), trimEnd = 1, gainPercent = 200f)
-        assertArrayEquals(shortArrayOf(32767, 0, 7), loud)
-        // Sposta prima dell'inizio: clamp a zero, niente crash.
-        val early = Logic.editSegment(base, Logic.Segment(6, 9),
-            shiftFrames = -100)
+        assertTrue(loud[0].toInt() in 32680..32700)
+        assertEquals(0, loud[1].toInt())
+        assertEquals(7, loud[2].toInt())
+        // Lo spostamento non deve cancellare un'altra take: rifiuta la
+        // destinazione occupata. Su una zona vuota il clamp a zero funziona.
+        try {
+            Logic.editSegment(base, Logic.Segment(6, 9), shiftFrames = -100)
+            throw AssertionError("Uno spostamento non deve sovrascrivere una take")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("occupata"))
+        }
+        val empty = ShortArray(10).also { it[8] = 500 }
+        val early = Logic.editSegment(empty, Logic.Segment(6, 9), shiftFrames = -100)
         assertEquals(500, early[2].toInt())
+    }
+
+
+    @Test fun panOffsetEProtezioneMix() {
+        val out = ShortArray(6)
+        Logic.mixBlock(out, 2, 0, null, 100f,
+            arrayOf(shortArrayOf(1000, 1000)), floatArrayOf(100f),
+            BooleanArray(1), voiceOnly = true,
+            layerPan = floatArrayOf(1f), outOffsetFrames = 1)
+        assertArrayEquals(shortArrayOf(0, 0, 0, 1000, 0, 1000), out)
+
+        Logic.mixBlock(out, 1, 0, shortArrayOf(Short.MAX_VALUE, Short.MIN_VALUE),
+            100f, emptyArray(), FloatArray(0), BooleanArray(0), voiceOnly = false)
+        assertEquals(31749, out[0].toInt())
+        assertEquals(-31749, out[1].toInt())
+    }
+
+    @Test fun divisioneManualeCreaDueClipSenzaAlterareAudio() {
+        val samples = ShortArray(40000) { 1200 }
+        val before = samples.copyOf()
+        val segments = Logic.findSegments(samples, hardCuts = listOf(20000L))
+        assertEquals(listOf(Logic.Segment(0, 20000), Logic.Segment(20000, 40000)), segments)
+        assertArrayEquals(before, samples)
+    }
+
+    @Test fun duplicazioneEFadeNonSovrascrivonoTakeEsistenti() {
+        val base = shortArrayOf(0, 100, 200, 300, 0, 0, 0, 0, 0, 0)
+        val duplicated = Logic.duplicateSegment(base, Logic.Segment(1, 4), 5)
+        assertArrayEquals(shortArrayOf(0, 100, 200, 300, 0, 0, 100, 200, 300, 0), duplicated)
+        val faded = Logic.fadeSegment(base, Logic.Segment(1, 4), 3, 3)
+        assertEquals(0, faded[1].toInt())
+        assertEquals(0, faded[3].toInt())
+        assertEquals(100, faded[2].toInt())
+        val occupied = shortArrayOf(0, 100, 200, 300, 0, 800, 900, 0)
+        try {
+            Logic.duplicateSegment(occupied, Logic.Segment(1, 4), 4)
+            throw AssertionError("La duplicazione non deve sovrascrivere una take esistente")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("occupata"))
+        }
+    }
+
+    @Test fun offsetEPanFannoParteDelMixPersistibileSenzaLoopAutomatico() {
+        val source = MixSettings(recordOffsetMs = 125, loopStartFrame = 100,
+            loopEndFrame = 200, loopEnabled = true).apply {
+            layerPan[0] = -0.5f
+        }
+        val copy = MixSettings().apply { copyFrom(source) }
+        assertEquals(125, copy.recordOffsetMs)
+        // Registrazione manuale: eventuali vecchi campi loop vengono spenti.
+        assertEquals(-1L, copy.loopStartFrame)
+        assertEquals(-1L, copy.loopEndFrame)
+        assertTrue(!copy.loopEnabled)
+        assertEquals(-0.5f, copy.layerPan[0], 0.001f)
+        copy.recordOffsetMs = 900
+        copy.sanitize()
+        assertEquals(300, copy.recordOffsetMs)
     }
 
     @Test fun tempoPrecisoBarraBianca() {

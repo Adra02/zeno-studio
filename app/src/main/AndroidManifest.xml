@@ -50,5 +50,15 @@
             android:authorities="${applicationId}.updateprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <!-- Condivisione export: solo cache/mixdowns, mai progetti interi. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/share_paths" />
+        </provider>
     </application>
 </manifest>

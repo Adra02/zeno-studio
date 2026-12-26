@@ -3,12 +3,13 @@ package app.zeno.studio
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.exp
 import kotlin.math.roundToInt
 
 /** Logica pura (niente Android): testabile in unit test, leggera sul telefono. */
 object Logic {
     const val SAMPLE_RATE = 48000
-    const val LAYERS = 8 // massimo voci: Voce 1, Voce 2, ... aggiunte da Alessandro
+    const val LAYERS = 8 // massimo voci registrabili
     const val DEFAULT_VOICES = 2
     fun voiceName(index: Int) = "Voce ${index + 1}"
 
@@ -52,21 +53,20 @@ object Logic {
      * vince la piu' completa. Un file vuoto/illeggibile/troncato non deve
      * mai cancellare il testo arrivato con l'intent, e viceversa.
      */
+    /**
+     * Guardia anti-azzeramento: il testo in Studio è solo lettura, quindi
+     * un autosave vuoto/in gara non deve mai cancellare lyrics.txt vero.
+     */
+    fun lyricsToSave(newLyrics: String, existingOnDisk: String): String =
+        if (newLyrics.isBlank() && existingOnDisk.isNotBlank()) existingOnDisk
+        else newLyrics
+
     fun mergeLyrics(current: String, candidate: String): String = when {
         candidate.isBlank() -> current
         current.isBlank() -> candidate
         candidate.length >= current.length -> candidate
         else -> current
     }
-
-    /**
-     * Guardia anti-azzeramento: un salvataggio con testo vuoto (progetto
-     * aperto dalla lista leggera senza testo, autosave in gara) non deve
-     * mai scrivere vuoto sopra un lyrics.txt che contiene il testo vero.
-     */
-    fun lyricsToSave(newLyrics: String, existingOnDisk: String): String =
-        if (newLyrics.isBlank() && existingOnDisk.isNotBlank()) existingOnDisk
-        else newLyrics
 
     /**
      * Decodifica testo importato senza perdere accenti: BOM UTF-16/UTF-8
@@ -111,8 +111,11 @@ object Logic {
     fun mergeTake(existing: ShortArray?, startFrame: Long, take: ShortArray): ShortArray {
         if (take.isEmpty()) return existing ?: ShortArray(0)
         val start = startFrame.coerceAtLeast(0L)
-        val end = start + take.size
-        require(end <= Int.MAX_VALUE) { "Take troppo lungo" }
+        val end = try { Math.addExact(start, take.size.toLong()) }
+            catch (_: ArithmeticException) {
+                throw IllegalArgumentException("Take troppo lungo")
+            }
+        require(end <= Int.MAX_VALUE.toLong()) { "Take troppo lungo" }
         val size = max(existing?.size?.toLong() ?: 0L, end).toInt()
         val out = ShortArray(size)
         if (existing != null) System.arraycopy(existing, 0, out, 0, existing.size)
@@ -162,10 +165,14 @@ object Logic {
         layers: Array<ShortArray?>, layerVol: FloatArray, layerMute: BooleanArray,
         voiceOnly: Boolean, excludeLayer: Int = -1,
         layerSolo: BooleanArray = BooleanArray(0),
+        layerPan: FloatArray = FloatArray(0),
+        outOffsetFrames: Int = 0,
     ) {
-        val safeFrames = frames.coerceIn(0, out.size / 2)
+        val offset = outOffsetFrames.coerceIn(0, out.size / 2)
+        val safeFrames = frames.coerceIn(0, out.size / 2 - offset)
         val bg = if (voiceOnly || !beatVol.isFinite()) 0f
             else beatVol.coerceIn(0f, 200f) / 100f
+        val anySolo = layerSolo.any { it }
         for (i in 0 until safeFrames) {
             val f = posFrame + i
             var l = 0f; var r = 0f
@@ -174,7 +181,6 @@ object Logic {
                     l += beat[(f * 2).toInt()] * bg
                     r += beat[(f * 2 + 1).toInt()] * bg
                 }
-                val anySolo = layerSolo.any { it }
                 for (layer in layers.indices) {
                     if (layer == excludeLayer) continue
                     if (layer < layerMute.size && layerMute[layer]) continue
@@ -185,14 +191,36 @@ object Logic {
                     if (f < data.size) {
                         val vol = if (layer < layerVol.size && layerVol[layer].isFinite())
                             layerVol[layer].coerceIn(0f, 200f) else 0f
+                        val pan = layerPan.getOrNull(layer)
+                            ?.takeIf { it.isFinite() }?.coerceIn(-1f, 1f) ?: 0f
+                        // Pan lineare semplice: centro invariato, estremi L/R.
+                        val left = if (pan > 0f) 1f - pan else 1f
+                        val right = if (pan < 0f) 1f + pan else 1f
                         val v = data[f.toInt()] * (vol / 100f)
-                        l += v; r += v
+                        l += v * left; r += v * right
                     }
                 }
             }
-            out[i * 2] = l.roundToInt().coerceIn(-32768, 32767).toShort()
-            out[i * 2 + 1] = r.roundToInt().coerceIn(-32768, 32767).toShort()
+            out[(offset + i) * 2] = protectedMixSample(l)
+            out[(offset + i) * 2 + 1] = protectedMixSample(r)
         }
+    }
+
+    /**
+     * Soft-knee di sicurezza sul bus stereo: sotto -0,77 dBFS il segnale
+     * resta identico; sopra la soglia la curva comprime progressivamente
+     * e si avvicina al full-scale senza il taglio duro del vecchio clamp.
+     * È protezione del mix/export, non un effetto applicato ai file voce.
+     */
+    private fun protectedMixSample(value: Float): Short {
+        if (!value.isFinite()) return 0
+        val magnitude = abs(value)
+        val threshold = 30_000f
+        val headroom = 32_767f - threshold
+        val limited = if (magnitude <= threshold) magnitude else
+            threshold + headroom * (1f - exp(-(magnitude - threshold) / headroom))
+        val signed = if (value < 0f) -limited else limited
+        return signed.roundToInt().coerceIn(-32767, 32767).toShort()
     }
 
     /** Picchi per la waveform: [buckets] valori 0..1, campionamento a salti. */
@@ -279,7 +307,7 @@ object Logic {
         return out.toList()
     }
 
-    /** Un pezzo registrato: dal punto in cui Alessandro ha iniziato
+    /** Un segmento registrato: dal punto di punch-in
      *  a quello in cui si è fermato (frame sul beat). */
     data class Segment(val start: Long, val end: Long)
 
@@ -290,7 +318,8 @@ object Logic {
      */
     fun findSegments(samples: ShortArray, threshold: Int = 80,
                      gapFrames: Int = SAMPLE_RATE / 2,
-                     minFrames: Int = SAMPLE_RATE / 10): List<Segment> {
+                     minFrames: Int = SAMPLE_RATE / 10,
+                     hardCuts: List<Long> = emptyList()): List<Segment> {
         if (samples.isEmpty()) return emptyList()
         val out = mutableListOf<Segment>()
         var start = -1; var lastLoud = -1
@@ -306,7 +335,24 @@ object Logic {
         }
         if (start >= 0 && lastLoud + 1 - start >= minFrames)
             out += Segment(start.toLong(), (lastLoud + 1).toLong())
-        return out
+        if (hardCuts.isEmpty() || out.isEmpty()) return out
+        // I tagli espliciti sono metadati di clip persistenti: dividono
+        // la selezione senza inserire silenzio o alterare i campioni.
+        val cuts = hardCuts.asSequence().filter { it > 0L && it < samples.size }
+            .distinct().sorted().toList()
+        if (cuts.isEmpty()) return out
+        return buildList {
+            for (segment in out) {
+                var partStart = segment.start
+                for (cut in cuts) {
+                    if (cut > partStart && cut < segment.end) {
+                        add(Segment(partStart, cut))
+                        partStart = cut
+                    }
+                }
+                add(Segment(partStart, segment.end))
+            }
+        }
     }
 
     fun segmentAt(segments: List<Segment>, frame: Long): Segment? =
@@ -362,20 +408,101 @@ object Logic {
         val keepFrom = (from + trimStart.coerceAtLeast(0L)).coerceAtMost(to)
         val keepTo = (to - trimEnd.coerceAtLeast(0L)).coerceAtLeast(keepFrom)
         val piece = samples.copyOfRange(keepFrom.toInt(), keepTo.toInt())
-        val gain = gainPercent.coerceIn(0f, 200f) / 100f
+        val safeGain = if (gainPercent.isFinite()) gainPercent.coerceIn(0f, 200f) else 100f
+        val gain = safeGain / 100f
         if (gain != 1f) for (i in piece.indices)
-            piece[i] = (piece[i] * gain).toInt()
-                .coerceIn(-32768, 32767).toShort()
+            piece[i] = protectedMixSample(piece[i] * gain)
         var out = deleteSegment(samples, Segment(from, to))
-        val dest = (keepFrom + shiftFrames).coerceAtLeast(0L)
+        val rawDest = try { Math.addExact(keepFrom, shiftFrames) }
+            catch (_: ArithmeticException) {
+                throw IllegalArgumentException("Spostamento fuori dai limiti")
+            }
+        val dest = rawDest.coerceAtLeast(0L)
         if (piece.isNotEmpty()) {
-            val needed = dest + piece.size
-            if (needed > out.size) out = out.copyOf(needed.toInt())
-            piece.copyInto(out, dest.toInt())
+            val needed = try { Math.addExact(dest, piece.size.toLong()) }
+                catch (_: ArithmeticException) {
+                    throw IllegalArgumentException("Pezzo troppo lungo")
+                }
+            require(needed <= Int.MAX_VALUE.toLong()) { "Pezzo troppo lungo" }
+            val end = needed.toInt()
+            val start = dest.toInt()
+            // Una forma d'onda piatta non può contenere due clip sovrapposte:
+            // rifiuta lo spostamento invece di cancellare un'altra take.
+            for (i in start until min(end, out.size)) {
+                if ((i < from.toInt() || i >= to.toInt()) && out[i].toInt() != 0) {
+                    throw IllegalArgumentException("Posizione occupata: sposta il pezzo in un punto vuoto")
+                }
+            }
+            if (needed > out.size) out = out.copyOf(end)
+            piece.copyInto(out, start)
         }
         var end = out.size
         while (end > 0 && out[end - 1].toInt() == 0) end--
         return if (end == out.size) out else out.copyOf(end)
+    }
+
+    /** Duplica un segmento senza rimuovere l'originale; destinazione clampata a zero. */
+    fun duplicateSegment(samples: ShortArray, segment: Segment,
+                         shiftFrames: Long): ShortArray {
+        if (samples.isEmpty()) return samples
+        val from = segment.start.coerceIn(0L, samples.size.toLong())
+        val to = segment.end.coerceIn(from, samples.size.toLong())
+        if (to <= from) return samples
+        val copy = samples.copyOfRange(from.toInt(), to.toInt())
+        val rawDest = try { Math.addExact(from, shiftFrames) }
+            catch (_: ArithmeticException) {
+                throw IllegalArgumentException("Destinazione duplicazione fuori dai limiti")
+            }
+        val dest = rawDest.coerceAtLeast(0L)
+        require(dest != from) { "Scegli una posizione diversa dall'originale" }
+        val end = try { Math.addExact(dest, copy.size.toLong()) }
+            catch (_: ArithmeticException) {
+                throw IllegalArgumentException("Duplicazione troppo lunga")
+            }
+        require(end <= Int.MAX_VALUE.toLong()) { "Duplicazione troppo lunga" }
+        require(end <= from || dest >= to) {
+            "La copia si sovrappone all'originale: scegli un punto più lontano"
+        }
+        val out = if (end > samples.size) samples.copyOf(end.toInt())
+            else samples.copyOf()
+        for (i in dest.toInt() until min(end.toInt(), out.size)) {
+            require(out[i].toInt() == 0) {
+                "Posizione occupata: duplica il pezzo in un punto vuoto"
+            }
+        }
+        copy.copyInto(out, dest.toInt())
+        return out
+    }
+
+    /** Fade lineare in/out su un solo segmento, espresso in frame a 48 kHz. */
+    fun fadeSegment(samples: ShortArray, segment: Segment,
+                    fadeInFrames: Long, fadeOutFrames: Long): ShortArray {
+        if (samples.isEmpty()) return samples
+        val from = segment.start.coerceIn(0L, samples.size.toLong()).toInt()
+        val to = segment.end.coerceIn(from.toLong(), samples.size.toLong()).toInt()
+        if (to <= from) return samples
+        val out = samples.copyOf()
+        val length = to - from
+        val fadeIn = fadeInFrames.coerceIn(0L, length.toLong()).toInt()
+        val fadeOut = fadeOutFrames.coerceIn(0L, length.toLong()).toInt()
+        for (i in from until to) {
+            var gain = 1f
+            val local = i - from
+            if (fadeIn > 0 && local < fadeIn) {
+                val inGain = if (fadeIn == 1) 0f else
+                    local.toFloat() / (fadeIn - 1).toFloat()
+                gain = min(gain, inGain)
+            }
+            val remaining = to - 1 - i
+            if (fadeOut > 0 && remaining < fadeOut) {
+                val outGain = if (fadeOut == 1) 0f else
+                    remaining.toFloat() / (fadeOut - 1).toFloat()
+                gain = min(gain, outGain)
+            }
+            out[i] = (out[i] * gain).roundToInt()
+                .coerceIn(-32768, 32767).toShort()
+        }
+        return out
     }
 
     /**
@@ -424,8 +551,9 @@ object Logic {
 
     /** Header WAV PCM16 (44 byte), dataBytes noto a fine scrittura. */
     fun wavHeader(dataBytes: Int, channels: Int, sampleRate: Int = SAMPLE_RATE): ByteArray {
-        require(dataBytes >= 0 && channels in 1..2 && sampleRate > 0) {
-            "Header WAV non valido"
+        require(dataBytes >= 0 && dataBytes <= Int.MAX_VALUE - 36 &&
+            channels in 1..2 && sampleRate in 1..192000) {
+            "Header WAV non valido o troppo grande"
         }
         val h = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         h.put("RIFF".toByteArray(Charsets.US_ASCII)); h.putInt(36 + dataBytes)
@@ -439,7 +567,7 @@ object Logic {
     }
 }
 
-/** Impostazioni mix salvate nel progetto: solo volumi/mute/monitor/conto. */
+/** Impostazioni mix, pan e offset manuale salvate nel progetto. */
 data class MixSettings(
     var beatVol: Float = 100f,
     val layerVol: FloatArray = FloatArray(Logic.LAYERS) { 100f },
@@ -454,13 +582,22 @@ data class MixSettings(
     var countIn: Boolean = true,
     var selectedLayer: Int = 0,
     var voiceCount: Int = Logic.DEFAULT_VOICES,
+    /** Offset manuale take in ms: positivo anticipa la voce dopo la cattura. */
+    var recordOffsetMs: Int = 0,
+    val layerPan: FloatArray = FloatArray(Logic.LAYERS),
+    var loopStartFrame: Long = -1L,
+    var loopEndFrame: Long = -1L,
+    var loopEnabled: Boolean = false,
 ) {
     fun copyFrom(o: MixSettings) {
         beatVol = o.beatVol; monitorOn = o.monitorOn; monitorVol = o.monitorVol
         countIn = o.countIn; selectedLayer = o.selectedLayer
-        voiceCount = o.voiceCount
+        voiceCount = o.voiceCount; recordOffsetMs = o.recordOffsetMs
+        loopStartFrame = o.loopStartFrame; loopEndFrame = o.loopEndFrame
+        loopEnabled = o.loopEnabled
         o.layerVol.copyInto(layerVol); o.layerMute.copyInto(layerMute)
         o.layerLock.copyInto(layerLock); o.layerSolo.copyInto(layerSolo)
+        o.layerPan.copyInto(layerPan)
         beatMute = o.beatMute
         sanitize()
     }
@@ -471,7 +608,14 @@ data class MixSettings(
             if (v.isFinite()) v.coerceIn(0f, 150f) else def
         beatVol = vol(beatVol, 100f)
         monitorVol = vol(monitorVol, 80f)
-        for (i in layerVol.indices) layerVol[i] = vol(layerVol[i], 100f)
+        recordOffsetMs = recordOffsetMs.coerceIn(-300, 300)
+        for (i in layerVol.indices) {
+            layerVol[i] = vol(layerVol[i], 100f)
+            layerPan[i] = if (layerPan[i].isFinite()) layerPan[i].coerceIn(-1f, 1f) else 0f
+        }
+        // Registrazione sempre manuale: niente loop/punch-out automatico.
+        // I campi restano solo per compatibilità con meta già scritti.
+        loopStartFrame = -1L; loopEndFrame = -1L; loopEnabled = false
         selectedLayer = selectedLayer.coerceIn(0, Logic.LAYERS - 1)
         voiceCount = voiceCount.coerceIn(Logic.DEFAULT_VOICES, Logic.LAYERS)
         selectedLayer = selectedLayer.coerceIn(0, voiceCount - 1)

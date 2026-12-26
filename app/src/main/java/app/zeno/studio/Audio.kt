@@ -42,6 +42,10 @@ class BeatPcm(val samples: ShortArray, val name: String) {
 object BeatDecoder {
     private const val MAX_FRAMES = Logic.SAMPLE_RATE * 60 * 10
 
+    /** Budget prudente per il PCM: non consumare tutto l'heap dell'app. */
+    private fun decodeMemoryBudgetBytes(): Long =
+        (Runtime.getRuntime().maxMemory() * 0.45).toLong().coerceAtLeast(8L * 1024 * 1024)
+
     /**
      * Beat già decodificato in cache PCM su disco: alla riapertura del
      * progetto niente decodifica MP3, play/record partono subito.
@@ -56,9 +60,10 @@ object BeatDecoder {
                     val txt = String(head, Charsets.US_ASCII).trim()
                     if (txt == "ZBPCM1:$stamp") {
                         val bytes = raf.length() - 64
-                        // Mappata, non copiata in heap: un beat lungo
-                        // non deve raddoppiare la RAM alla riapertura.
-                        if (bytes in 4..MAX_FRAMES.toLong() * 4) {
+                        // Mappa il file e copia una sola volta nel buffer
+                        // PCM finale: evita un ByteArray intermedio completo.
+                        if (bytes in 4..minOf(MAX_FRAMES.toLong() * 4,
+                                decodeMemoryBudgetBytes()) && bytes % 4L == 0L) {
                             val mapped = raf.channel.map(
                                 java.nio.channels.FileChannel.MapMode.READ_ONLY,
                                 64, bytes)
@@ -161,8 +166,15 @@ object BeatDecoder {
                                 else -> 2
                             }
                             val count = buf.remaining() / bytesPerSample
-                            require((rawSize + count) / max(1, srcCh) <= MAX_FRAMES) {
-                                "Beat troppo lungo (max 10 minuti)"
+                            // Il buffer MediaCodec può avere capacità fino al doppio
+                            // dei campioni validi; stereo intermedio e ricampionamento
+                            // richiedono altre copie. Rifiuta prima di esaurire l'heap.
+                            val bytesPerFrameWorstCase =
+                                if (srcCh == 2 && srcRate == Logic.SAMPLE_RATE) 12L else 16L
+                            val memoryFrameLimit = minOf(MAX_FRAMES.toLong(),
+                                decodeMemoryBudgetBytes() / bytesPerFrameWorstCase)
+                            require((rawSize + count).toLong() / max(1, srcCh) <= memoryFrameLimit) {
+                                "Beat troppo lungo per la memoria disponibile (max 10 minuti)"
                             }
                             if (rawSize + count > raw.size) {
                                 var cap = raw.size
@@ -249,7 +261,6 @@ object BeatDecoder {
             runCatching { extractor.release() }
         }
     }
-}
 
     private fun isWav(file: File): Boolean = runCatching {
         file.inputStream().use { ins ->
@@ -259,126 +270,189 @@ object BeatDecoder {
         }
     }.getOrDefault(false)
 
-    /** WAV PCM 16/24-bit o float32, mono/stereo/multicanale -> 48k stereo. */
+    /** WAV PCM 8/16/24/32-bit o float32, mono/multicanale -> 48 kHz stereo. */
     private fun decodeWav(file: File, name: String): BeatPcm {
         RandomAccessFile(file, "r").use { raf ->
-            val head = ByteArray(12); raf.readFully(head)
-            var channels = 0; var rate = 0; var bits = 16; var audioFmt = 1
-            while (raf.filePointer + 8 <= raf.length()) {
-                val idB = ByteArray(4); raf.readFully(idB)
-                val id = String(idB, Charsets.US_ASCII)
-                val szB = ByteArray(4); raf.readFully(szB)
-                val size = ByteBuffer.wrap(szB).order(ByteOrder.LITTLE_ENDIAN)
-                    .int.toLong() and 0xFFFFFFFFL
+            require(raf.length() >= 44L) { "WAV incompleto" }
+            val header = ByteArray(12)
+            raf.readFully(header)
+            require(String(header, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                String(header, 8, 4, Charsets.US_ASCII) == "WAVE") {
+                "File WAV non valido"
+            }
+
+            var channels = 0
+            var rate = 0
+            var bits = 0
+            var audioFormat = 0
+            var blockAlign = 0
+
+            while (raf.filePointer + 8L <= raf.length()) {
+                val idBytes = ByteArray(4)
+                raf.readFully(idBytes)
+                val id = String(idBytes, Charsets.US_ASCII)
+                val sizeBytes = ByteArray(4)
+                raf.readFully(sizeBytes)
+                val size = ByteBuffer.wrap(sizeBytes).order(ByteOrder.LITTLE_ENDIAN)
+                    .int.toLong() and 0xFFFF_FFFFL
+                val chunkStart = raf.filePointer
+                val chunkEnd = chunkStart + size + (size and 1L)
+                require(chunkEnd >= chunkStart && chunkEnd <= raf.length()) {
+                    "WAV danneggiato: blocco oltre la fine del file"
+                }
+
                 when (id) {
                     "fmt " -> {
-                        val fmt = ByteArray(min(size, 40L).toInt())
+                        require(size in 16L..4096L) { "Formato WAV non valido" }
+                        val fmt = ByteArray(size.toInt())
                         raf.readFully(fmt)
                         val bb = ByteBuffer.wrap(fmt).order(ByteOrder.LITTLE_ENDIAN)
-                        if (fmt.size >= 16) {
-                            audioFmt = bb.getShort(0).toInt()
-                            channels = bb.getShort(2).toInt()
-                            rate = bb.getInt(4); bits = bb.getShort(14).toInt()
+                        audioFormat = bb.getShort(0).toInt() and 0xFFFF
+                        channels = bb.getShort(2).toInt() and 0xFFFF
+                        rate = bb.getInt(4)
+                        blockAlign = bb.getShort(12).toInt() and 0xFFFF
+                        bits = bb.getShort(14).toInt() and 0xFFFF
+
+                        // WAVE_FORMAT_EXTENSIBLE: risolve il sottotipo PCM/IEEE float.
+                        if (audioFormat == 0xFFFE) {
+                            require(fmt.size >= 40) { "WAV extensible incompleto" }
+                            audioFormat = ByteBuffer.wrap(fmt, 24, 2)
+                                .order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
                         }
-                        raf.seek(raf.filePointer + (size - fmt.size) + (size % 2))
+                        raf.seek(chunkEnd)
                     }
                     "data" -> {
                         require(channels in 1..8 && rate in 8000..192000) {
-                            "WAV con formato non supportato"
+                            "WAV con numero canali o frequenza non supportati"
                         }
-                        val bytesPer = when {
-                            bits == 32 -> 4 // float (fmt 3) o intero PCM
-                            bits == 24 -> 3
-                            bits == 16 -> 2
-                            bits == 8 -> 1
-                            else -> throw IllegalStateException(
-                                "WAV $bits bit non supportato")
+                        require(audioFormat == 1 || audioFormat == 3) {
+                            "WAV compresso/non PCM: converti in PCM o MP3"
                         }
-                        val avail = min(size, raf.length() - raf.filePointer)
-                        val srcFrames = (avail / (bytesPer * channels)).toInt()
-                        require(srcFrames in 1..Logic.SAMPLE_RATE * 60 * 10) {
-                            "Beat troppo lungo (max 10 minuti)"
+                        require((audioFormat == 3 && bits == 32) ||
+                            (audioFormat == 1 && bits in setOf(8, 16, 24, 32))) {
+                            "WAV $bits bit non supportato"
                         }
-                        val stereo = ShortArray(srcFrames * 2)
-                        val buf = ByteArray(65536)
+                        val bytesPerSample = bits / 8
+                        val frameBytes = bytesPerSample * channels
+                        require(blockAlign == frameBytes && frameBytes > 0) {
+                            "Header WAV non coerente"
+                        }
+                        val available = min(size, raf.length() - raf.filePointer)
+                        val framesLong = available / frameBytes
+                        require(framesLong in 1L..MAX_FRAMES.toLong()) {
+                            "Beat vuoto o troppo lungo (max 10 minuti)"
+                        }
+                        val outputFramesEstimate = framesLong * Logic.SAMPLE_RATE / rate
+                        val estimatedPcmBytes = framesLong * 4L +
+                            if (rate == Logic.SAMPLE_RATE) 0L else outputFramesEstimate * 4L
+                        require(estimatedPcmBytes <= decodeMemoryBudgetBytes()) {
+                            "Beat troppo grande per la memoria disponibile: usa un file più corto o riduci la frequenza"
+                        }
+                        require(framesLong <= Int.MAX_VALUE.toLong() / 2L) {
+                            "Beat oltre i limiti del formato interno"
+                        }
+                        val sourceFrames = framesLong.toInt()
+                        val stereo = ShortArray(sourceFrames * 2)
+                        val bufferFrames = max(1, (64 * 1024) / frameBytes)
+                        val buffer = ByteArray(bufferFrames * frameBytes)
                         var frame = 0
-                        while (frame < srcFrames) {
-                            val want = min(buf.size.toLong(),
-                                (srcFrames - frame).toLong() * bytesPer * channels).toInt()
-                            val read = raf.read(buf, 0, want)
-                            if (read <= 0) break
-                            val n = read / (bytesPer * channels)
-                            for (i in 0 until n) {
-                                for (c in 0..1) {
-                                    val ch = if (channels == 1) 0 else c
-                                    val o = (i * channels + ch) * bytesPer
-                                    stereo[(frame + i) * 2 + c] = when (bytesPer) {
-                                        4 -> if (audioFmt == 3)
-                                            (ByteBuffer.wrap(buf, o, 4)
-                                                .order(ByteOrder.LITTLE_ENDIAN).float * 32767f)
-                                                .roundToInt().coerceIn(-32768, 32767).toShort()
-                                        else (ByteBuffer.wrap(buf, o, 4)
-                                            .order(ByteOrder.LITTLE_ENDIAN).int shr 16).toShort()
-                                        3 -> (((buf[o + 2].toInt() shl 16) or
-                                            ((buf[o + 1].toInt() and 0xFF) shl 8) or
-                                            (buf[o].toInt() and 0xFF)) shr 8).toShort()
-                                        1 -> (((buf[o].toInt() and 0xFF) - 128) * 256).toShort()
-                                        else -> ((buf[o].toInt() and 0xFF) or
-                                            (buf[o + 1].toInt() shl 8)).toShort()
+                        while (frame < sourceFrames) {
+                            val framesThisBlock = min(bufferFrames, sourceFrames - frame)
+                            val bytesWanted = framesThisBlock * frameBytes
+                            raf.readFully(buffer, 0, bytesWanted)
+                            for (i in 0 until framesThisBlock) {
+                                for (outChannel in 0..1) {
+                                    // Per più di due canali usa L/R principali;
+                                    // non confonde stride e dimensioni del frame.
+                                    val inChannel = if (channels == 1) 0 else outChannel
+                                    val offset = i * frameBytes + inChannel * bytesPerSample
+                                    val sample = when {
+                                        audioFormat == 3 -> {
+                                            val value = ByteBuffer.wrap(buffer, offset, 4)
+                                                .order(ByteOrder.LITTLE_ENDIAN).float
+                                            if (value.isFinite()) (value.coerceIn(-1f, 1f) * 32767f)
+                                                .roundToInt().coerceIn(-32768, 32767)
+                                            else 0
+                                        }
+                                        bits == 8 -> ((buffer[offset].toInt() and 0xFF) - 128) shl 8
+                                        bits == 16 -> (buffer[offset].toInt() and 0xFF) or
+                                            (buffer[offset + 1].toInt() shl 8)
+                                        bits == 24 -> {
+                                            var value = (buffer[offset + 2].toInt() shl 16) or
+                                                ((buffer[offset + 1].toInt() and 0xFF) shl 8) or
+                                                (buffer[offset].toInt() and 0xFF)
+                                            if (value and 0x800000 != 0) value = value or -0x1000000
+                                            value shr 8
+                                        }
+                                        else -> ByteBuffer.wrap(buffer, offset, 4)
+                                            .order(ByteOrder.LITTLE_ENDIAN).int shr 16
                                     }
+                                    stereo[(frame + i) * 2 + outChannel] =
+                                        sample.coerceIn(-32768, 32767).toShort()
                                 }
                             }
-                            frame += n
+                            frame += framesThisBlock
                         }
-                        val usable = if (frame == srcFrames) stereo
-                            else stereo.copyOf(frame * 2)
-                        require(usable.isNotEmpty()) { "Beat vuoto o non leggibile" }
-                        if (rate == Logic.SAMPLE_RATE) return BeatPcm(usable, name)
-                        val srcF = usable.size / 2
-                        val outFrames = (srcF.toLong() * Logic.SAMPLE_RATE / rate).toInt()
-                        require(outFrames <= Logic.SAMPLE_RATE * 60 * 10) {
-                            "Beat troppo lungo (max 10 minuti)"
-                        }
-                        val out = ShortArray(outFrames * 2)
-                        for (i in 0 until outFrames) {
-                            val srcPos = i.toDouble() * rate / Logic.SAMPLE_RATE
-                            val s0 = floor(srcPos).toInt().coerceIn(0, srcF - 1)
-                            val s1 = min(srcF - 1, s0 + 1)
-                            val frac = (srcPos - s0).toFloat()
+
+                        if (rate == Logic.SAMPLE_RATE) return BeatPcm(stereo, name)
+                        val outputFrames = (sourceFrames.toLong() * Logic.SAMPLE_RATE / rate)
+                            .coerceAtMost(MAX_FRAMES.toLong()).toInt()
+                        require(outputFrames > 0) { "Beat troppo corto" }
+                        val output = ShortArray(outputFrames * 2)
+                        for (i in 0 until outputFrames) {
+                            val sourcePosition = i.toDouble() * rate / Logic.SAMPLE_RATE
+                            val s0 = floor(sourcePosition).toInt().coerceIn(0, sourceFrames - 1)
+                            val s1 = min(sourceFrames - 1, s0 + 1)
+                            val fraction = (sourcePosition - s0).toFloat()
                             for (c in 0..1) {
-                                val a = usable[s0 * 2 + c].toFloat()
-                                val b = usable[s1 * 2 + c].toFloat()
-                                out[i * 2 + c] = (a + (b - a) * frac).roundToInt()
-                                    .coerceIn(-32768, 32767).toShort()
+                                val a = stereo[s0 * 2 + c].toFloat()
+                                val b = stereo[s1 * 2 + c].toFloat()
+                                output[i * 2 + c] = (a + (b - a) * fraction)
+                                    .roundToInt().coerceIn(-32768, 32767).toShort()
                             }
                         }
-                        return BeatPcm(out, name)
+                        return BeatPcm(output, name)
                     }
-                    else -> raf.seek(raf.filePointer + size + (size % 2))
+                    else -> raf.seek(chunkEnd)
                 }
             }
             throw IllegalStateException("WAV senza audio")
         }
     }
 
+}
+
 object Wav {
     /** Scrive WAV mono in streaming (layer), atomico via tmp. Solo thread IO. */
     fun writeMono(file: File, samples: ShortArray) {
-        file.parentFile?.mkdirs()
+        require(samples.size <= (Int.MAX_VALUE - 44) / 2) { "Registrazione troppo lunga" }
+        file.parentFile?.let { parent ->
+            if (!parent.exists() && !parent.mkdirs()) {
+                throw IllegalStateException("Cartella di salvataggio non disponibile")
+            }
+        }
         val tmp = File(file.parentFile, file.name + "." + System.nanoTime() + ".tmp")
+        var committed = false
         try {
             BufferedOutputStream(FileOutputStream(tmp)).use { out ->
                 out.write(Logic.wavHeader(samples.size * 2, 1))
                 writeShorts(out, samples, samples.size)
             }
-        } catch (e: java.io.IOException) {
-            tmp.delete()
-            throw IllegalStateException(
-                if ((e.message ?: "").contains("No space", ignoreCase = true))
-                    "Memoria del telefono piena: libera spazio e riprova"
-                else e.message ?: "salvataggio voce non riuscito")
+            check(tmp.length() == 44L + samples.size * 2L) { "Scrittura WAV incompleta" }
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                check(file.length() == 44L + samples.size * 2L) { "Copia WAV incompleta" }
+                tmp.delete()
+            }
+            committed = true
+        } catch (e: Exception) {
+            val friendly = if ((e.message ?: "").contains("No space", ignoreCase = true))
+                "Memoria del telefono piena: libera spazio e riprova"
+            else e.message ?: "Salvataggio voce non riuscito"
+            throw IllegalStateException(friendly, e)
+        } finally {
+            if (!committed) tmp.delete()
         }
-        if (!tmp.renameTo(file)) { tmp.copyTo(file, overwrite = true); tmp.delete() }
     }
 
     fun writeShorts(out: java.io.OutputStream, samples: ShortArray, count: Int) {
@@ -395,48 +469,70 @@ object Wav {
     fun readMono(file: File): ShortArray {
         if (!file.isFile || file.length() < 44) return ShortArray(0)
         RandomAccessFile(file, "r").use { raf ->
-            val head = ByteArray(12); raf.readFully(head)
-            if (String(head, 0, 4, Charsets.US_ASCII) != "RIFF") return ShortArray(0)
-            var channels = 1
+            val header = ByteArray(12)
+            raf.readFully(header)
+            if (String(header, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+                String(header, 8, 4, Charsets.US_ASCII) != "WAVE") return ShortArray(0)
+            var channels = 0
+            var rate = 0
+            var bits = 0
+            var format = 0
             while (raf.filePointer + 8 <= raf.length()) {
                 val idBytes = ByteArray(4); raf.readFully(idBytes)
                 val id = String(idBytes, Charsets.US_ASCII)
                 val sizeBytes = ByteArray(4); raf.readFully(sizeBytes)
-                // Unsigned: 0xFFFFFFFF (streaming) = fino a fine file.
                 val size = ByteBuffer.wrap(sizeBytes).order(ByteOrder.LITTLE_ENDIAN)
                     .int.toLong() and 0xFFFFFFFFL
+                val chunkStart = raf.filePointer
+                val chunkEnd = chunkStart + size + (size and 1L)
+                if (chunkEnd < chunkStart || chunkEnd > raf.length()) return ShortArray(0)
                 when (id) {
                     "fmt " -> {
-                        val fmt = ByteArray(min(size, 16L).toInt()); raf.readFully(fmt)
-                        if (fmt.size >= 4) {
-                            channels = ByteBuffer.wrap(fmt, 2, 2)
-                                .order(ByteOrder.LITTLE_ENDIAN).short.toInt().coerceIn(1, 2)
-                        }
-                        raf.seek(raf.filePointer + (size - fmt.size) + (size % 2))
+                        if (size < 16L || size > 4096L) return ShortArray(0)
+                        val fmt = ByteArray(size.toInt()); raf.readFully(fmt)
+                        val bb = ByteBuffer.wrap(fmt).order(ByteOrder.LITTLE_ENDIAN)
+                        format = bb.getShort(0).toInt() and 0xFFFF
+                        channels = bb.getShort(2).toInt() and 0xFFFF
+                        rate = bb.getInt(4)
+                        bits = bb.getShort(14).toInt() and 0xFFFF
+                        raf.seek(chunkEnd)
                     }
                     "data" -> {
-                        val frames = (min(size, raf.length() - raf.filePointer) /
-                            (2 * channels)).coerceAtMost(
-                                Logic.SAMPLE_RATE.toLong() * 60 * 15).toInt()
+                        if (format != 1 || channels !in 1..2 || rate != Logic.SAMPLE_RATE || bits != 16) {
+                            return ShortArray(0)
+                        }
+                        val frameBytes = channels * 2
+                        val available = min(size, raf.length() - raf.filePointer)
+                        val frames = (available / frameBytes).coerceAtMost(
+                            Logic.SAMPLE_RATE.toLong() * 60L * 15L).toInt()
+                        if (frames <= 0) return ShortArray(0)
                         val out = ShortArray(frames)
-                        val buf = ByteArray(65536)
+                        val buf = ByteArray(64 * 1024)
                         var done = 0
                         while (done < frames) {
-                            val want = min(buf.size, (frames - done) * 2 * channels)
-                            val read = raf.read(buf, 0, want)
-                            if (read <= 0) break
-                            val bb = ByteBuffer.wrap(buf, 0, read)
+                            val requestedFrames = min(buf.size / frameBytes, frames - done)
+                            val wanted = requestedFrames * frameBytes
+                            // Complete reads only; don't reinterpret partial frames.
+                            var got = 0
+                            while (got < wanted) {
+                                val read = raf.read(buf, got, wanted - got)
+                                if (read < 0) break
+                                got += read
+                            }
+                            val completeFrames = got / frameBytes
+                            if (completeFrames == 0) break
+                            val bb = ByteBuffer.wrap(buf, 0, completeFrames * frameBytes)
                                 .order(ByteOrder.LITTLE_ENDIAN)
-                            val n = read / (2 * channels)
-                            for (i in 0 until n) {
+                            repeat(completeFrames) { i ->
                                 out[done + i] = if (channels == 1) bb.short
                                     else ((bb.short.toInt() + bb.short.toInt()) / 2).toShort()
                             }
-                            done += n
+                            done += completeFrames
+                            if (got < wanted) break
                         }
                         return if (done == frames) out else out.copyOf(done)
                     }
-                    else -> raf.seek(raf.filePointer + size + (size % 2))
+                    else -> raf.seek(chunkEnd)
                 }
             }
             return ShortArray(0)
@@ -547,34 +643,37 @@ class AudioEngine(context: Context) {
         focusRequest?.let { runCatching { am?.abandonAudioFocusRequest(it) } }
     }
 
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            val wiredGone = removedDevices?.any {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            } == true && !wiredHeadphones()
+            if (!wiredGone) return
+            monitorKill = true
+            if (recording) {
+                lastError = "Cuffie staccate: registrazione fermata, take salvato fin qui"
+                onError?.invoke(lastError)
+                stopRecording(); pause()
+            } else if (playing) pause()
+        }
+    }
+
     init {
-        // Cuffie cablate staccate: monitor spento subito e, se stavi
-        // registrando, fermati e salva (il beat dall'altoparlante
-        // finirebbe nel microfono e rovinerebbe il take).
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         runCatching {
-            am?.registerAudioDeviceCallback(object : AudioDeviceCallback() {
-                override fun onAudioDevicesRemoved(
-                    removedDevices: Array<out AudioDeviceInfo>?,
-                ) {
-                    val wiredGone = removedDevices?.any {
-                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-                    } == true && !wiredHeadphones()
-                    if (!wiredGone) return
-                    monitorKill = true
-                    if (recording) {
-                        lastError = "Cuffie staccate: registrazione " +
-                            "fermata, take salvato fin qui"
-                        onError?.invoke(lastError)
-                        stopRecording(); pause()
-                    } else if (playing) {
-                        pause()
-                    }
-                }
-            }, android.os.Handler(android.os.Looper.getMainLooper()))
+            am?.registerAudioDeviceCallback(audioDeviceCallback,
+                android.os.Handler(android.os.Looper.getMainLooper()))
         }
+    }
+
+    /** Rilascia callback e focus audio al termine del lifecycle dell'Activity. */
+    fun dispose() {
+        stopAll()
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        runCatching { am?.unregisterAudioDeviceCallback(audioDeviceCallback) }
+        abandonAudioFocus()
     }
 
     val totalFrames: Long get() = max(
@@ -735,20 +834,23 @@ class AudioEngine(context: Context) {
                 runCatching { track.flush() }
             }
             while (playSession.get() == session) {
-                val pos = positionFrames
+                var pos = positionFrames
                 val gen = seekGen.get()
                 if (pos >= totalFrames && !recording) { endedNaturally = true; break }
                 if (recording && pos >= recordEndFrame && recordEndFrame != Long.MAX_VALUE) break
+                val renderFrames = block
                 // Mentre registri, il vecchio take del layer armato non
                 // suona dal punch-in: senti beat + altre voci + te stesso.
                 val exclude = if (recording && pos >= punchFrame) recordingLayer else -1
-                Logic.mixBlock(out, block, pos, beat?.samples,
+                Logic.mixBlock(out, renderFrames, pos, beat?.samples,
                     if (mix.beatMute) 0f else mix.beatVol,
                     layers, mix.layerVol, mix.layerMute, voiceOnly = false,
-                    excludeLayer = exclude, layerSolo = mix.layerSolo)
+                    excludeLayer = exclude, layerSolo = mix.layerSolo,
+                    layerPan = mix.layerPan)
                 var written = 0
-                while (written < out.size && playSession.get() == session) {
-                    val w = track.write(out, written, out.size - written)
+                val outSamples = renderFrames * 2
+                while (written < outSamples && playSession.get() == session) {
+                    val w = track.write(out, written, outSamples - written)
                     if (w < 0) {
                         lastError = "Errore audio $w"
                         if (playSession.get() == session) errorCb?.invoke(lastError)
@@ -757,7 +859,8 @@ class AudioEngine(context: Context) {
                     written += w
                 }
                 if (playSession.get() == session && seekGen.get() == gen) {
-                    positionFrames = pos + block
+                    val next = pos + renderFrames
+                    positionFrames = next
                 }
                 if (Build.VERSION.SDK_INT >= 24) underruns = track.underrunCount
             }
@@ -779,10 +882,10 @@ class AudioEngine(context: Context) {
 
     /**
      * Microfono del telefono, sempre. Le sorgenti speciali
-     * UNPROCESSED/VOICE_PERFORMANCE su alcuni Xiaomi si inizializzano ma
-     * consegnano silenzio; MIC è la sorgente affidabile per registrare.
-     * Il device integrato è forzato perché le cuffie cablate di
-     * Alessandro non hanno microfono e non devono rubare l'ingresso.
+     * UNPROCESSED/VOICE_PERFORMANCE su alcuni dispositivi si inizializzano
+     * ma consegnano silenzio; MIC è la sorgente affidabile per registrare.
+     * Il microfono integrato viene preferito per non cambiare ingresso
+     * quando si collegano cuffie cablate senza microfono.
      */
     private fun newPhoneMicRecorder(bufferBytes: Int): AudioRecord {
         val format = AudioFormat.Builder()
@@ -860,6 +963,8 @@ class AudioEngine(context: Context) {
         // durante il conto non deve avanzare né farsi sentire.
         if (playing) pause()
         punchFrame = positionFrames.coerceAtLeast(0L)
+        val recordOffsetFrames = mix.recordOffsetMs.toLong() * Logic.SAMPLE_RATE / 1000L
+        val saveStartFrame = (punchFrame - recordOffsetFrames).coerceAtLeast(0L)
         recordEndFrame = if (endFrame > punchFrame) endFrame else Long.MAX_VALUE
         positionFrames = punchFrame
         countInDeadlineNanos = Logic.countInDeadlineNanos(
@@ -880,7 +985,7 @@ class AudioEngine(context: Context) {
         val session = recordSession.incrementAndGet()
         Thread({
             recordLoop(recorder, layer, session, countInDeadlineNanos,
-                stoppedCb, checkpointCb)
+                saveStartFrame, stoppedCb, checkpointCb)
         }, "studio-rec").apply {
             priority = Thread.MAX_PRIORITY; isDaemon = true; start()
         }
@@ -891,6 +996,7 @@ class AudioEngine(context: Context) {
     private fun recordLoop(
         recorder: AudioRecord, layer: Int, session: Int,
         countInDeadline: Long,
+        saveStartFrame: Long,
         stoppedCb: ((layer: Int, startFrame: Long, samples: ShortArray) -> Unit)?,
         checkpointCb: ((layer: Int, startFrame: Long, samples: ShortArray) -> Unit)? = null,
     ) {
@@ -911,7 +1017,10 @@ class AudioEngine(context: Context) {
                 Logic.SAMPLE_RATE.toLong() * 60 * 10).toInt() + block
             else -> Logic.SAMPLE_RATE * 60 + block
         }
-        var captured = ShortArray(expected)
+        // Parti con al massimo 10 secondi e cresci solo se il take lo
+        // richiede: aprire REC su un beat lungo non alloca subito decine
+        // di MB che magari non verranno mai usati.
+        var captured = ShortArray(min(expected, Logic.SAMPLE_RATE * 10))
         var capturedSize = 0
         var blocks = 0
         var nextCheckpoint = Logic.SAMPLE_RATE * 15
@@ -940,6 +1049,10 @@ class AudioEngine(context: Context) {
                 val readEndNanos = System.nanoTime()
                 if (read <= 0) {
                     if (read < 0) {
+                        // AudioRecord.stop() può sbloccare read() con un
+                        // errore negativo: se lo stop è volontario non va
+                        // mostrato come guasto del microfono.
+                        if (!recording || recordSession.get() != session) break
                         lastError = when (read) {
                             AudioRecord.ERROR_INVALID_OPERATION ->
                                 "Microfono non attivo: controlla permesso e riprova"
@@ -984,7 +1097,7 @@ class AudioEngine(context: Context) {
                     // se l'app muore, il take si recupera alla riapertura.
                     val snapshot = captured.copyOf(capturedSize)
                     runCatching {
-                        checkpointCb.invoke(layer, punchFrame, snapshot)
+                        checkpointCb.invoke(layer, saveStartFrame, snapshot)
                     }
                 }
                 // Monitor voce pulita solo cuffie cablate, ricontrollato
@@ -1047,13 +1160,14 @@ class AudioEngine(context: Context) {
                 recording = false
                 recordingLayer = -1
                 // Fermato durante il conto: resta esattamente al punch.
-                if (capturedSize == 0) positionFrames = punchFrame
+                positionFrames = (punchFrame + capturedSize.toLong())
+                    .coerceAtLeast(punchFrame)
                 countInDeadlineNanos = 0L
                 pause()
             }
             if (stoppedCb == null && pendingTakeSaves > 0) pendingTakeSaves--
             try {
-                stoppedCb?.invoke(layer, punchFrame,
+                stoppedCb?.invoke(layer, saveStartFrame,
                     captured.copyOf(capturedSize))
             } finally {
                 recordBusy = false
@@ -1080,13 +1194,31 @@ class AudioEngine(context: Context) {
                  onProgress: (Float) -> Unit = {}) {
         val total = totalFrames
         require(total > 0) { "Niente da esportare: metti un beat o registra" }
-        require(total <= Int.MAX_VALUE / 2) { "Traccia troppo lunga" }
+        require(total <= (Int.MAX_VALUE.toLong() - 36L) / 4L) {
+            "Traccia troppo lunga per WAV/MP3: dividi il progetto prima dell'export"
+        }
         val beatSamples = beat?.samples
         val layerSnapshot = layers.copyOf()
         val volSnapshot = mix.layerVol.copyOf()
         val muteSnapshot = mix.layerMute.copyOf()
         val soloSnapshot = mix.layerSolo.copyOf()
+        val panSnapshot = mix.layerPan.copyOf()
         val beatVol = if (mix.beatMute) 0f else mix.beatVol
+        val anySolo = soloSnapshot.any { it }
+        val audibleVoice = layerSnapshot.indices.any { i ->
+            val data = layerSnapshot[i]
+            data != null && data.isNotEmpty() &&
+                !(muteSnapshot.getOrNull(i) ?: false) &&
+                (!anySolo || (soloSnapshot.getOrNull(i) ?: false)) &&
+                (volSnapshot.getOrNull(i)?.let { it.isFinite() && it > 0f } ?: false) &&
+                Logic.takePeak(data) > 0
+        }
+        val audibleBeat = !voiceOnly && beatSamples != null && beatSamples.isNotEmpty() &&
+            beatVol.isFinite() && beatVol > 0f && Logic.takePeak(beatSamples) > 0
+        require(if (voiceOnly) audibleVoice else audibleVoice || audibleBeat) {
+            if (voiceOnly) "Nessuna voce udibile da esportare: registra o attiva una take"
+            else "Il mix è vuoto o tutte le tracce sono mute"
+        }
         var pos = 0L
         val block = 8192
         val nextBlock: (ShortArray) -> Int = { out ->
@@ -1094,7 +1226,7 @@ class AudioEngine(context: Context) {
                 val n = min(block.toLong(), total - pos).toInt()
                 Logic.mixBlock(out, n, pos, beatSamples, beatVol,
                     layerSnapshot, volSnapshot, muteSnapshot, voiceOnly,
-                    layerSolo = soloSnapshot)
+                    layerSolo = soloSnapshot, layerPan = panSnapshot)
                 pos += n
                 n
             }
