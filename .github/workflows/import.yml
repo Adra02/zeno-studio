@@ -31,8 +31,8 @@ jobs:
           fi
           echo "Sorgente: $SRC"
           test -d "$SRC/app"
-          rsync -a --exclude '.git/' --exclude "$ZIP" --exclude '.github/workflows/import.yml' "$SRC"/ ./
-          rm -f "$ZIP" .github/workflows/import.yml
+          rsync -a --exclude '.git/' --exclude "$ZIP" --exclude '.github/workflows/' "$SRC"/ ./
+          rm -f "$ZIP"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
