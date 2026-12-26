@@ -1,8 +1,21 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val zenoLocal = Properties().apply {
+    val cfg = rootProject.file("local.properties")
+    if (cfg.isFile) cfg.inputStream().use { load(it) }
+}
+fun zenoCfg(name: String): String =
+    (zenoLocal.getProperty(name) ?: System.getenv(name) ?: "")
+        .replace("\\", "\\\\").replace("\"", "\\\"")
+val supabaseUrl = zenoCfg("SUPABASE_URL")
+val supabaseAnonKey = zenoCfg("SUPABASE_ANON_KEY")
+
 android {
     namespace = "app.zeno.studio"
     compileSdk = 35
@@ -10,9 +23,11 @@ android {
         applicationId = "app.zeno.studio"
         minSdk = 26
         targetSdk = 34
-        versionCode = 33
-        versionName = "0.33.0-prova"
+        versionCode = 34
+        versionName = "0.34.0"
         ndk { abiFilters += listOf("arm64-v8a") }
+        buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
     }
     signingConfigs {
         create("stableDebug") {
@@ -23,18 +38,12 @@ android {
         }
     }
     buildTypes {
-        release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("stableDebug")
-        }
-        debug {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("stableDebug")
-        }
+        release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("stableDebug") }
+        debug { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("stableDebug") }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
@@ -46,8 +55,9 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
-    // Encoder MP3 puro Java (port di LAME, LGPL): export MP3 senza NDK
     implementation("de.sciss:jump3r:1.0.5")
 }

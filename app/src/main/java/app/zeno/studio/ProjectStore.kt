@@ -11,7 +11,8 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
- * Progetti locali, nessun account, nessuna rete.
+ * Progetti locali-first: l'account collega identità e sincronizzazione senza cambiare
+ * il formato proprietario né i percorsi di salvataggio già usati dalla app.
  * Import automatico da ZENO ("Apri in Zeno REC": SEND_MULTIPLE testo+beat),
  * zip testo+beat, file separati, Condividi.
  * Salvataggi su executor singolo: mai blocchi sul main thread, mai gare.
@@ -68,10 +69,16 @@ class ProjectStore(context: Context) {
     }
 
     /** Lista leggera: solo meta, il testo si carica aprendo il progetto. */
-    fun list(): List<StudioProject> =
-        base.listFiles()?.filter { it.isDirectory && it.canonicalFile.parentFile == base.canonicalFile }
+    fun list(): List<StudioProject> {
+        val userId = runCatching {
+            zeno.cloud.SupabaseAuth(context, "app.zeno.studio://auth-callback").currentSession()?.userId
+        }.getOrNull()
+        val identities = zeno.cloud.SyncIdentityStore(context)
+        return base.listFiles()?.filter { it.isDirectory && it.canonicalFile.parentFile == base.canonicalFile }
+            ?.filter { identities.isVisibleTo(userId, it.name) }
             ?.mapNotNull { loadMeta(it.name) }
             ?.sortedByDescending { it.updatedAt } ?: emptyList()
+    }
 
     fun create(title: String = "Nuova traccia"): StudioProject {
         var id: String
@@ -225,6 +232,33 @@ class ProjectStore(context: Context) {
         }
     }
 
+
+    /** Wait for autosaves already queued before a sync snapshot is captured. Call only off the main thread. */
+    fun flushPendingWrites(timeoutMs: Long = 20_000L): Boolean {
+        val done = java.util.concurrent.CountDownLatch(2)
+        return try {
+            saveExecutor.execute { done.countDown() }
+            checkpointExecutor.execute { done.countDown() }
+            done.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: Exception) { false }
+    }
+
+    /** Cloud reconciliation is authoritative, including an intentionally empty lyric document. */
+    fun applySyncedLyrics(id: String, text: String) {
+        requireValidId(id)
+        check(id !in deleted) { "Progetto eliminato" }
+        val target = File(dir(id), "lyrics.txt")
+        val temp = File(target.parentFile, "lyrics-sync-${System.nanoTime()}.tmp")
+        try {
+            temp.writeText(text, Charsets.UTF_8)
+            java.io.FileOutputStream(temp, true).use { it.fd.sync() }
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                check(target.length() == temp.length()) { "Testo sincronizzato in modo incompleto" }
+            }
+        } finally { temp.delete() }
+    }
+
     /** Spazio libero vero sul telefono, per errori chiari prima di partire. */
     fun freeBytes(): Long = runCatching {
         android.os.StatFs(context.filesDir.absolutePath).availableBytes
@@ -278,6 +312,10 @@ class ProjectStore(context: Context) {
     /** Eliminazione accodata dopo gli autosave pendenti, con tombstone. */
     fun delete(id: String, onDone: (() -> Unit)? = null) {
         if (!validId(id)) { onDone?.invoke(); return }
+        runCatching {
+            val userId = zeno.cloud.SupabaseAuth(context, "app.zeno.studio://auth-callback").currentSession()?.userId
+            if (userId != null) zeno.cloud.SyncIdentityStore(context).markDeleted(userId, id)
+        }
         deleted += id
         saveExecutor.execute {
             runCatching {
@@ -554,7 +592,7 @@ class ProjectStore(context: Context) {
 
 
     /**
-     * Backup completo progetto in un ZIP scelto da Alessandro:
+     * Backup completo progetto in un ZIP scelto da utente:
      * testo, beat, voci, tagli e impostazioni. Niente cache PCM,
      * checkpoint o undo/redo: il backup resta pulito e ripristinabile.
      */

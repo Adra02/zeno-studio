@@ -53,6 +53,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.max
+import zeno.cloud.AccountSyncDialog
+import zeno.cloud.SupabaseAuth
+import zeno.cloud.SupabaseProjectSync
+import zeno.cloud.SyncIdentityStore
+import zeno.cloud.SyncScheduling
+import app.zeno.studio.cloud.RecProjectSyncPort
+import app.zeno.studio.cloud.RecSyncWorker
+import androidx.compose.foundation.layout.Arrangement
 
 private val Bg = Color(0xFF000000)
 private val Panel = Color(0xFF1C1C1E)
@@ -65,10 +73,15 @@ class MainActivity : ComponentActivity() {
     // consumato una sola volta da StudioApp su IO.
     private val importRequest = mutableStateOf<Pair<Int, Intent>?>(null)
     private var importCounter = 0
+    private lateinit var accountAuth: SupabaseAuth
+    private val authRevision = mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val store = ProjectStore(this)
+        accountAuth = SupabaseAuth(applicationContext, "app.zeno.studio://auth-callback")
+        SyncScheduling.periodic(this, RecSyncWorker::class.java, "zeno-rec-sync-periodic")
+        handleOAuthCallback(intent)
         queueImport(intent)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
@@ -76,7 +89,7 @@ class MainActivity : ComponentActivity() {
                 onBackground = Color.White,
             )) {
                 Surface(Modifier.fillMaxSize(), color = Bg) {
-                    StudioApp(store, importRequest)
+                    StudioApp(store, importRequest, accountAuth, authRevision.value)
                 }
             }
         }
@@ -85,11 +98,32 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleOAuthCallback(intent)
         queueImport(intent)
+    }
+
+    private fun handleOAuthCallback(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme != "app.zeno.studio" || uri.host != "auth-callback") return
+        Thread {
+            val result = runCatching { accountAuth.finishOAuth(intent) }
+            runOnUiThread {
+                authRevision.value++
+                result.onSuccess { session ->
+                    if (session != null) {
+                        SyncScheduling.now(this, RecSyncWorker::class.java, "zeno-rec-sync-now")
+                        android.widget.Toast.makeText(this, "Account Zeno collegato", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }.onFailure { error ->
+                    android.widget.Toast.makeText(this, "Accesso non riuscito: ${error.message}", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }.apply { isDaemon = true; name = "zeno-oauth-callback" }.start()
     }
 
     private fun queueImport(intent: Intent?) {
         if (intent == null) return
+        if (intent.data?.scheme == "app.zeno.studio") return
         if (intent.action in listOf(Intent.ACTION_SEND,
                 Intent.ACTION_SEND_MULTIPLE, Intent.ACTION_VIEW)) {
             importRequest.value = ++importCounter to Intent(intent)
@@ -167,8 +201,15 @@ fun sharedParts(intent: Intent): Triple<List<Uri>, String?, String?> {
 }
 
 @Composable
-fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
+fun StudioApp(
+    store: ProjectStore,
+    importRequest: State<Pair<Int, Intent>?>,
+    accountAuth: SupabaseAuth,
+    authRevision: Int,
+) {
     val context = LocalContext.current
+    val cloudSync = remember { SupabaseProjectSync(context, accountAuth, RecProjectSyncPort(context, store), "rec") }
+    var showAccount by remember { mutableStateOf(false) }
     val engine = remember { AudioEngine(context) }
     // Scope a livello app: import/export/salvataggio take sopravvivono
     // all'uscita dall'editor, mai lavoro pesante sul main thread.
@@ -229,6 +270,7 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
         }
     }
     LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(authRevision) { refresh() }
 
     // Progetto automatico da ZENO/condivisione: copia su IO, poi si apre.
     val pendingImport = importRequest.value
@@ -243,7 +285,27 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
                 message = "Importo progetto…"
                 runCatching {
                     withContext(Dispatchers.IO) {
-                        store.importShared(uris, text, subject)
+                        val sharedSyncId = intent.getStringExtra("app.zeno.extra.SYNC_ID")
+                        val sharedUserId = intent.getStringExtra("app.zeno.extra.SYNC_USER_ID")
+                        val signedInUser = SupabaseAuth(context, "app.zeno.studio://auth-callback").currentSession()?.userId
+                        if (!sharedSyncId.isNullOrBlank() && !sharedUserId.isNullOrBlank()) {
+                            check(sharedUserId == signedInUser) {
+                                "Zeno Start e Zeno REC devono usare lo stesso account prima di condividere questo progetto."
+                            }
+                        }
+                        val linkedLocalId = if (!sharedSyncId.isNullOrBlank() && sharedUserId != null && sharedUserId == signedInUser) {
+                            SyncIdentityStore(context).localIdFor(sharedUserId, sharedSyncId)
+                        } else null
+                        val alreadyImported = linkedLocalId?.let { store.load(it) }
+                        if (alreadyImported != null) {
+                            alreadyImported
+                        } else {
+                            store.importShared(uris, text, subject).also { imported ->
+                                if (!sharedSyncId.isNullOrBlank() && sharedUserId != null && sharedUserId == signedInUser) {
+                                    SyncIdentityStore(context).bind(sharedUserId, imported.id, sharedSyncId)
+                                }
+                            }
+                        }
                     }
                 }.onSuccess { imported ->
                     // Se stava registrando: chiude e aspetta che il take
@@ -325,6 +387,14 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
                 Text("Dopo", color = Grey)
             }
         }
+    }
+    if (current == null) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { showAccount = true }) {
+                Text(if (accountAuth.currentSession() == null) "Account · Sync" else "Account · connesso", color = Blue)
+            }
+        }
+        if (showAccount) AccountSyncDialog(accountAuth, cloudSync, onDismiss = { showAccount = false; refresh() }, refreshKey = authRevision)
     }
     Box(Modifier.weight(1f)) {
     if (current == null) {
@@ -462,7 +532,7 @@ fun HomeScreen(
     Column(Modifier.fillMaxSize().padding(20.dp)) {
         Spacer(Modifier.height(24.dp))
         Text("Zeno REC", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Text("Registra sul beat. Tutto manuale, nessun account.",
+        Text("Registra sul beat. Audio e progetti si sincronizzano con il tuo account Zeno.",
             color = Grey, fontSize = 15.sp)
         val recentProject = projects.maxByOrNull { it.updatedAt }
         if (recentProject != null) {
