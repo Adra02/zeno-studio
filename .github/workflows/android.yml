@@ -28,8 +28,8 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk studio.apk
           AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)
           "$AAPT" dump badging studio.apk | tee badging.txt
-          grep -q "versionName='0.27.0-prova'" badging.txt
-          grep -q "versionCode='27'" badging.txt
+          grep -q "versionName='0.30.0-prova'" badging.txt
+          grep -q "versionCode='30'" badging.txt
           grep -q "application-label:'Zeno Baby Studio'" badging.txt
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           "$APKSIGNER" verify --verbose --print-certs studio.apk | tee certs.txt
@@ -40,12 +40,12 @@ jobs:
           name: studio-apk
           path: studio.apk
       - name: Pubblica release studio.apk + ZIP sorgente
-        if: github.ref == 'refs/tags/v0.27.0-prova'
+        if: github.ref == 'refs/tags/v0.30.0-prova'
         uses: softprops/action-gh-release@v2
         with:
-          name: Baby Studio 0.27.0-prova
+          name: Baby Studio 0.30.0-prova
           body: |
-            Baby Studio 0.27.0-prova (versionCode 27)
+            Baby Studio 0.30.0-prova (versionCode 30)
             APK: studio.apk (firma stabile verificata in CI)
             Sorgente: zeno-studio-separata-sorgente.zip
           files: |
