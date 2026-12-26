@@ -1,0 +1,37 @@
+name: Sync 0.33 source
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sincronizza sorgenti dallo ZIP
+        run: |
+          set -euo pipefail
+          unzip -l zeno-studio-separata-sorgente.zip | head -50
+          mkdir -p /tmp/src
+          unzip -q zeno-studio-separata-sorgente.zip -d /tmp/src
+          ls -la /tmp/src
+          grep -F "0.33.0-prova" /tmp/src/app/build.gradle
+          grep -E "versionCode[[:space:]]+33" /tmp/src/app/build.gradle
+          cp ci/debug.keystore /tmp/debug.keystore.orig
+          sha256sum ci/debug.keystore
+          rsync -a --delete --exclude='.git/' --exclude='zeno-studio-separata-sorgente.zip' /tmp/src/ ./
+          mkdir -p ci
+          cp /tmp/debug.keystore.orig ci/debug.keystore
+          sha256sum ci/debug.keystore
+          rm -f .github/workflows/sync-033.yml
+          if [ -f .github/workflows/android.yml ]; then
+            sed -i 's/0\.32\.0-prova/0.33.0-prova/g; s/versionCode 32/versionCode 33/g' .github/workflows/android.yml
+            grep -n "0.33.0-prova" .github/workflows/android.yml
+          fi
+          git config user.name "Adra02"
+          git config user.email "Adra02@users.noreply.github.com"
+          git add -A
+          git status --short
+          git diff --cached --stat
+          git commit -m "Zeno REC 0.33.0-prova: pulsanti bassi uniformi, solo REC distinto"
+          git push origin HEAD:main
