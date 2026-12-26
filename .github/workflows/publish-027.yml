@@ -3,13 +3,11 @@ on: workflow_dispatch
 permissions:
   contents: write
 jobs:
-  import-source:
+  fix:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Extract
-        run: rm -rf /tmp/z && mkdir -p /tmp/z && unzip -q zeno-studio-separata-sorgente.zip -d /tmp/z && find /tmp/z -maxdepth 3 -type f | sort | head -n 100
-      - name: Version
-        run: ROOT=$(find /tmp/z -name 'settings.gradle*' -printf '%h\n' | head -n1); echo "ROOT=$ROOT"; echo "ROOT=$ROOT" >> "$GITHUB_ENV"; G=$(grep -rl versionName "$ROOT/app" | head -n1); echo "GRADLE=$G"; grep -n version "$G"; sed -i -E "s/versionName[[:space:]]*=?[[:space:]]*['\"][^'\"]*['\"]/versionName '0.27.0-prova'/" "$G"; sed -i -E "s/versionCode[[:space:]]*=?[[:space:]]*[0-9]+/versionCode 27/" "$G"; grep -n version "$G"
+      - name: Fix Editor imports
+        run: sed -i -e 's/import androidx.compose.ui.input.pointer.awaitFirstDown/import androidx.compose.foundation.gestures.awaitFirstDown/' -e 's/import androidx.compose.ui.input.pointer.calculateCentroid/import androidx.compose.foundation.gestures.calculateCentroid/' -e 's/import androidx.compose.ui.input.pointer.calculatePan/import androidx.compose.foundation.gestures.calculatePan/' -e 's/import androidx.compose.ui.input.pointer.calculateZoom/import androidx.compose.foundation.gestures.calculateZoom/' app/src/main/java/app/zeno/studio/Editor.kt && grep -n 'gestures.awaitFirstDown\|gestures.calculate' app/src/main/java/app/zeno/studio/Editor.kt
       - name: Commit
-        run: rsync -a --delete --exclude '.git/' --exclude '.github/workflows/' --exclude 'ci/debug.keystore' --exclude 'zeno-studio-separata-sorgente.zip' "$ROOT/" ./ && test -f ci/debug.keystore && git config user.name 'github-actions[bot]' && git config user.email '41898282+github-actions[bot]@users.noreply.github.com' && git add -A && (git diff --cached --quiet || (git commit -m 'Import 0.27.0-prova sorgente da ZIP' && git push))
+        run: git config user.name 'github-actions[bot]' && git config user.email '41898282+github-actions[bot]@users.noreply.github.com' && git add -A && (git diff --cached --quiet || (git commit -m 'Fix Editor gesture imports 0.27' && git push))
