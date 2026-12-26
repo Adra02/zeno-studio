@@ -23,26 +23,19 @@ jobs:
           unzip -q zeno-studio-separata-sorgente.zip -d /tmp/source-import
           GRADLE_FILE="$(find /tmp/source-import -path '*/app/build.gradle.kts' -print -quit)"
           if [ -z "$GRADLE_FILE" ]; then GRADLE_FILE="$(find /tmp/source-import -path '*/app/build.gradle' -print -quit)"; fi
-          echo "Gradle: $GRADLE_FILE"
           test -n "$GRADLE_FILE"
           SOURCE_ROOT="$(dirname "$(dirname "$GRADLE_FILE")")"
-          echo "Root: $SOURCE_ROOT"
           grep -E "versionCode|versionName|applicationId" "$GRADLE_FILE" || true
-          head -5 "$SOURCE_ROOT/README.md" || true
-          grep -R -i -n -E "voce ?1|voce ?2|export|progetto recente" "$SOURCE_ROOT/app/src/main" | head -30 || true
           python3 - "$GRADLE_FILE" "$SOURCE_ROOT/README.md" <<'PY'
           import re, sys, pathlib
           g = pathlib.Path(sys.argv[1]); t = g.read_text()
           t = re.sub(r'(versionCode\s*=\s*)\d+', r'\g<1>30', t)
-          t = re.sub(r'(versionCode\s+)\d+', r'\g<1>30', t)
           t = re.sub(r'(versionName\s*=\s*)"[^"]*"', r'\g<1>"0.30.0-prova"', t)
-          t = re.sub(r"(versionName\s+)'[^']*'", r"\g<1>'0.30.0-prova'", t)
           g.write_text(t)
           r = pathlib.Path(sys.argv[2])
           if r.exists():
               r.write_text(re.sub(r'0\.\d+\.0-prova', '0.30.0-prova', r.read_text()))
           PY
-          grep -E "versionCode|versionName|applicationId" "$GRADLE_FILE"
           grep -q "app.zeno.studio" "$GRADLE_FILE"
           grep -q "0.30.0-prova" "$GRADLE_FILE"
           rsync -a --delete \
@@ -50,9 +43,7 @@ jobs:
             --exclude='.github/workflows/' \
             --exclude='zeno-studio-separata-sorgente.zip' \
             "$SOURCE_ROOT"/ ./
-          sed -i "s/0\.27\.0-prova/0.30.0-prova/g; s/versionCode='27'/versionCode='30'/g; s/versionCode 27)/versionCode 30)/g" .github/workflows/android.yml
-          grep -q "0.30.0-prova" .github/workflows/android.yml
-          ! grep -q "0.27" .github/workflows/android.yml
+          echo "Sorgente importata; android.yml aggiornato separatamente"
       - name: Commit imported source
         shell: bash
         run: |
