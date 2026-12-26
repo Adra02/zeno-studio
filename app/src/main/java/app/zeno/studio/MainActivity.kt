@@ -5,7 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -348,6 +350,20 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
                 }
             },
             onChooseFromZeno = { chooseFromZeno() },
+            onRestoreBackup = { uri ->
+                appScope.launch(Dispatchers.IO) {
+                    val result = runCatching { store.restoreBackup(uri) }
+                    withContext(Dispatchers.Main) {
+                        result.onSuccess { p ->
+                            message = "Backup ripristinato ✓"
+                            editorSession++; refresh(); openProject = p
+                        }.onFailure {
+                            message = "Backup non ripristinato: " +
+                                store.friendlyIo(it)
+                        }
+                    }
+                }
+            },
             onCheckUpdate = {
                 message = "Controllo aggiornamenti…"
                 updater.checkForUpdate(force = true, onResult = { info ->
@@ -432,17 +448,45 @@ fun HomeScreen(
     projects: List<StudioProject>, message: String,
     versionName: String = "",
     onNew: () -> Unit, onChooseFromZeno: () -> Unit,
+    onRestoreBackup: (Uri) -> Unit = {},
     onCheckUpdate: () -> Unit = {},
     onOpen: (String) -> Unit, onDelete: (String) -> Unit,
     onDuplicate: (String) -> Unit = {},
     onRename: (String, String) -> Unit = { _, _ -> },
 ) {
     var renameTarget by remember { mutableStateOf<StudioProject?>(null) }
+    val backupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onRestoreBackup(uri)
+    }
     Column(Modifier.fillMaxSize().padding(20.dp)) {
         Spacer(Modifier.height(24.dp))
         Text("Zeno Baby Studio", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Text("Registra sul beat. Tutto manuale, nessun account.",
             color = Grey, fontSize = 15.sp)
+        val recentProject = projects.maxByOrNull { it.updatedAt }
+        if (recentProject != null) {
+            Spacer(Modifier.height(18.dp))
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(Panel).clickable { onOpen(recentProject.id) }
+                    .padding(16.dp)
+            ) {
+                Text("PROGETTO RECENTE", color = Grey, fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold)
+                Text(recentProject.title, color = Color.White, fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp))
+                Text(recentProject.beatName.ifBlank { "Nessun beat" } +
+                    if (recentProject.hasLyrics) " · testo ✓" else " · senza testo",
+                    color = Grey, fontSize = 13.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+                Text("Continua ›", color = Blue, fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 8.dp))
+            }
+        }
         Spacer(Modifier.height(20.dp))
         Button(onClick = onChooseFromZeno, Modifier.fillMaxWidth().height(54.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.Black)) {
@@ -451,6 +495,16 @@ fun HomeScreen(
         Spacer(Modifier.height(10.dp))
         OutlinedButton(onClick = onNew, Modifier.fillMaxWidth().height(54.dp)) {
             Text("Nuovo progetto", color = Color.White, fontSize = 16.sp)
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = {
+                runCatching {
+                    backupLauncher.launch(arrayOf("application/zip"))
+                }
+            },
+            Modifier.fillMaxWidth().height(54.dp)) {
+            Text("Ripristina backup progetto", color = Color.White, fontSize = 16.sp)
         }
         Text(
             "Si apre la lista progetti dentro ZENO: scegli lì e torni qui " +
@@ -462,15 +516,21 @@ fun HomeScreen(
                 modifier = Modifier.padding(top = 10.dp))
         }
         Spacer(Modifier.height(18.dp))
-        Text("I tuoi progetti", color = Color.White, fontSize = 18.sp,
+        val otherProjects = projects.filter { it.id != recentProject?.id }
+        Text(if (recentProject == null) "I tuoi progetti" else "Altri progetti",
+            color = Color.White, fontSize = 18.sp,
             fontWeight = FontWeight.SemiBold)
         if (projects.isEmpty()) {
             Text("Nessun progetto: scegli da ZENO o creane uno nuovo.",
                 color = Grey, fontSize = 14.sp,
                 modifier = Modifier.padding(top = 10.dp))
+        } else if (otherProjects.isEmpty()) {
+            Text("Il progetto recente è qui sopra, pronto da continuare.",
+                color = Grey, fontSize = 14.sp,
+                modifier = Modifier.padding(top = 10.dp))
         }
         LazyColumn(Modifier.weight(1f)) {
-            items(projects, key = { it.id }) { p ->
+            items(otherProjects, key = { it.id }) { p ->
                 var confirmDelete by remember(p.id) { mutableStateOf(false) }
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 6.dp)

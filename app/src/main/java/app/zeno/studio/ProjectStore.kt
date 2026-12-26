@@ -6,7 +6,9 @@ import android.provider.OpenableColumns
 import java.io.File
 import java.util.Properties
 import java.util.concurrent.Executors
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
  * Progetti locali, nessun account, nessuna rete.
@@ -197,6 +199,9 @@ class ProjectStore(context: Context) {
         meta.setProperty("loopStartFrame", mix.loopStartFrame.toString())
         meta.setProperty("loopEndFrame", mix.loopEndFrame.toString())
         meta.setProperty("loopEnabled", mix.loopEnabled.toString())
+        meta.setProperty("beatBpm", mix.beatBpm.toString())
+        meta.setProperty("beatKey", mix.beatKey)
+        meta.setProperty("exportName", mix.exportName)
         val metaFile = File(d, "meta.properties")
         val mtmp = File(d, "meta.properties." + System.nanoTime() + ".tmp")
         try {
@@ -264,6 +269,9 @@ class ProjectStore(context: Context) {
         into.loopStartFrame = meta.getProperty("loopStartFrame")?.toLongOrNull() ?: -1L
         into.loopEndFrame = meta.getProperty("loopEndFrame")?.toLongOrNull() ?: -1L
         into.loopEnabled = meta.getProperty("loopEnabled")?.toBooleanStrictOrNull() ?: false
+        into.beatBpm = meta.getProperty("beatBpm")?.toIntOrNull() ?: 0
+        into.beatKey = meta.getProperty("beatKey", "")
+        into.exportName = meta.getProperty("exportName", "")
         into.sanitize()
     }
 
@@ -544,6 +552,107 @@ class ProjectStore(context: Context) {
         }
     }
 
+
+    /**
+     * Backup completo progetto in un ZIP scelto da Alessandro:
+     * testo, beat, voci, tagli e impostazioni. Niente cache PCM,
+     * checkpoint o undo/redo: il backup resta pulito e ripristinabile.
+     */
+    fun writeBackup(id: String, out: java.io.OutputStream) {
+        requireValidId(id)
+        val folder = dir(id)
+        require(File(folder, "meta.properties").isFile) { "Progetto non trovato" }
+        val names = folder.listFiles().orEmpty()
+            .filter { it.isFile && isBackupFile(it.name) }
+            .sortedBy { it.name }
+        ZipOutputStream(out.buffered()).use { zip ->
+            zip.putNextEntry(ZipEntry(BACKUP_MARKER))
+            zip.write("Zeno Baby Studio backup v1\n".toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            for (file in names) {
+                zip.putNextEntry(ZipEntry("project/" + file.name))
+                file.inputStream().buffered().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+    }
+
+    private fun isBackupFile(name: String): Boolean =
+        name == "meta.properties" || name == "lyrics.txt" ||
+            name == "beat.bin" ||
+            Regex("layer[0-7]\\.(wav|cuts)").matches(name)
+
+    private fun isBackupZip(uri: Uri): Boolean {
+        val input = context.contentResolver.openInputStream(uri) ?: return false
+        return runCatching {
+            ZipInputStream(input).use { zip ->
+                var entry = zip.nextEntry
+                var count = 0
+                while (entry != null && ++count <= 100) {
+                    if (entry.name == BACKUP_MARKER) return@use true
+                    entry = zip.nextEntry
+                }
+                false
+            }
+        }.getOrDefault(false)
+    }
+
+    /** Ripristina un backup come progetto nuovo, senza toccare gli altri. */
+    fun restoreBackup(uri: Uri): StudioProject {
+        val p = create("Backup")
+        try {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Backup non leggibile")
+            var marker = false
+            var entries = 0
+            var total = 0L
+            ZipInputStream(input).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    require(++entries <= 100) { "Backup con troppi file" }
+                    val name = entry.name.removePrefix("project/")
+                    when {
+                        entry.name == BACKUP_MARKER -> marker = true
+                        !entry.isDirectory && isBackupFile(name) -> {
+                            val dest = File(dir(p.id), name)
+                            dest.outputStream().buffered().use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val r = zip.read(buf); if (r < 0) break
+                                    total += r
+                                    require(total <= MAX_BACKUP_BYTES) {
+                                        "Backup troppo grande"
+                                    }
+                                    out.write(buf, 0, r)
+                                }
+                            }
+                        }
+                        else -> {
+                            val buf = ByteArray(32 * 1024)
+                            while (true) {
+                                val r = zip.read(buf); if (r < 0) break
+                                total += r
+                                require(total <= MAX_BACKUP_BYTES) {
+                                    "Backup troppo grande"
+                                }
+                            }
+                        }
+                    }
+                    zip.closeEntry()
+                    entry = zip.nextEntry
+                }
+            }
+            require(marker) { "Questo ZIP non è un backup Zeno Baby Studio" }
+            val restored = load(p.id)
+                ?: throw IllegalStateException("Backup senza progetto valido")
+            val mix = MixSettings(); loadMix(p.id, mix)
+            save(restored, mix)
+            return load(p.id) ?: restored
+        } catch (e: Exception) {
+            delete(p.id); throw e
+        }
+    }
+
     /**
      * Progetto automatico da condivisione ("Apri in Studio" da ZENO):
      * testo (.txt o EXTRA_TEXT) + beat audio insieme, o zip.
@@ -666,6 +775,7 @@ class ProjectStore(context: Context) {
     /** Zip progetto: un .txt (testo) + un audio (beat). Solo IO. */
     fun importZip(uri: Uri, extraText: String? = null,
                   subject: String? = null): StudioProject {
+        if (isBackupZip(uri)) return restoreBackup(uri)
         if (!extraText.isNullOrBlank()) {
             
         }
@@ -764,5 +874,7 @@ class ProjectStore(context: Context) {
     companion object {
         const val MAX_TEXT_BYTES = 512 * 1024
         const val MAX_BEAT_BYTES = 300L * 1024 * 1024
+        const val MAX_BACKUP_BYTES = 700L * 1024 * 1024
+        const val BACKUP_MARKER = "zeno-baby-studio-backup.txt"
     }
 }

@@ -17,7 +17,11 @@ import android.os.Process
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicInteger
@@ -1245,6 +1249,71 @@ class AudioEngine(context: Context) {
                     onProgress((pos.toFloat() / total).coerceIn(0f, 1f))
                 }
             }
+        }
+    }
+
+    /**
+     * ZIP per FL Studio: stem WAV puliti e allineati dall'inizio,
+     * beat stereo, ogni voce mono, testo e scheda BPM/tonalità.
+     * Tutti gli stem sono riempiti di silenzio fino alla stessa
+     * lunghezza, così in Playlist si trascinano a 0:00 senza offset.
+     * Solo thread background.
+     */
+    fun exportFlStudioZip(dest: OutputStream, title: String, lyrics: String,
+                          beatName: String, bpm: Int, key: String,
+                          voiceCount: Int) {
+        val total = totalFrames
+        require(total > 0) { "Niente da esportare: metti un beat o registra" }
+        require(total <= (Int.MAX_VALUE.toLong() - 36L) / 4L) {
+            "Progetto troppo lungo per stem WAV: dividilo prima dell'export"
+        }
+        val beatSnapshot = beat
+        val layerSnapshot = layers.copyOf()
+        val lastRecorded = layerSnapshot.indexOfLast {
+            it != null && it.isNotEmpty() && Logic.takePeak(it) > 0
+        } + 1
+        val voices = max(voiceCount.coerceIn(1, Logic.LAYERS), lastRecorded)
+            .coerceIn(1, Logic.LAYERS)
+        val zeros = ByteArray(64 * 1024)
+        fun writePaddedShorts(zip: ZipOutputStream, samples: ShortArray?,
+                             channels: Int) {
+            val presentFrames = if (samples == null) 0L
+                else (samples.size / channels).toLong()
+            if (samples != null && presentFrames > 0) {
+                Wav.writeShorts(zip, samples, (presentFrames * channels).toInt())
+            }
+            var silenceBytes = (total - presentFrames).coerceAtLeast(0L) *
+                channels * 2L
+            while (silenceBytes > 0) {
+                val n = min(zeros.size.toLong(), silenceBytes).toInt()
+                zip.write(zeros, 0, n); silenceBytes -= n
+            }
+        }
+        ZipOutputStream(dest.buffered()).use { zip ->
+            zip.setLevel(Deflater.BEST_SPEED)
+            zip.putNextEntry(ZipEntry("00_INFO-FL-Studio.txt"))
+            zip.write(Logic.flStudioInfo(title, beatName, bpm, key,
+                total, voices, beatSnapshot != null).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            var number = 1
+            if (beatSnapshot != null) {
+                zip.putNextEntry(ZipEntry(
+                    "%02d_Beat.wav".format(number++)))
+                zip.write(Logic.wavHeader((total * 4).toInt(), 2))
+                writePaddedShorts(zip, beatSnapshot.samples, 2)
+                zip.closeEntry()
+            }
+            for (i in 0 until voices) {
+                zip.putNextEntry(ZipEntry(
+                    "%02d_Voce-%d.wav".format(number++, i + 1)))
+                zip.write(Logic.wavHeader((total * 2).toInt(), 1))
+                writePaddedShorts(zip, layerSnapshot[i], 1)
+                zip.closeEntry()
+            }
+            zip.putNextEntry(ZipEntry("%02d_Testo.txt".format(number)))
+            zip.write(lyrics.ifBlank { "(testo vuoto)\n" }
+                .toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
         }
     }
 }

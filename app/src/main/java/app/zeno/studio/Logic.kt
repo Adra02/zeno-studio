@@ -4,6 +4,12 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.exp
+import kotlin.math.cos
+import kotlin.math.ln
+import kotlin.math.log2
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.math.roundToInt
 
 /** Logica pura (niente Android): testabile in unit test, leggera sul telefono. */
@@ -474,35 +480,183 @@ object Logic {
         return out
     }
 
-    /** Fade lineare in/out su un solo segmento, espresso in frame a 48 kHz. */
-    fun fadeSegment(samples: ShortArray, segment: Segment,
-                    fadeInFrames: Long, fadeOutFrames: Long): ShortArray {
-        if (samples.isEmpty()) return samples
-        val from = segment.start.coerceIn(0L, samples.size.toLong()).toInt()
-        val to = segment.end.coerceIn(from.toLong(), samples.size.toLong()).toInt()
-        if (to <= from) return samples
-        val out = samples.copyOf()
-        val length = to - from
-        val fadeIn = fadeInFrames.coerceIn(0L, length.toLong()).toInt()
-        val fadeOut = fadeOutFrames.coerceIn(0L, length.toLong()).toInt()
-        for (i in from until to) {
-            var gain = 1f
-            val local = i - from
-            if (fadeIn > 0 && local < fadeIn) {
-                val inGain = if (fadeIn == 1) 0f else
-                    local.toFloat() / (fadeIn - 1).toFloat()
-                gain = min(gain, inGain)
+
+    /** Copia un pezzo su un'altra voce allo stesso punto esatto. */
+    fun copySegmentToLayer(destination: ShortArray, source: ShortArray,
+                           segment: Segment): ShortArray {
+        val from = segment.start.coerceIn(0L, source.size.toLong())
+        val to = segment.end.coerceIn(from, source.size.toLong())
+        require(to > from) { "Pezzo vuoto" }
+        require(to <= Int.MAX_VALUE.toLong()) { "Pezzo troppo lungo" }
+        val out = if (to > destination.size) destination.copyOf(to.toInt())
+            else destination.copyOf()
+        for (i in from.toInt() until min(to.toInt(), destination.size)) {
+            require(destination[i].toInt() == 0) {
+                "Punto già occupato sull'altra voce: libera quel pezzo prima"
             }
-            val remaining = to - 1 - i
-            if (fadeOut > 0 && remaining < fadeOut) {
-                val outGain = if (fadeOut == 1) 0f else
-                    remaining.toFloat() / (fadeOut - 1).toFloat()
-                gain = min(gain, outGain)
-            }
-            out[i] = (out[i] * gain).roundToInt()
-                .coerceIn(-32768, 32767).toShort()
         }
+        source.copyInto(out, from.toInt(), from.toInt(), to.toInt())
         return out
+    }
+
+    /** Copia completa e indipendente di una voce (doppia intera). */
+    fun copyWholeLayer(source: ShortArray?): ShortArray {
+        require(source != null && source.isNotEmpty() && takePeak(source) > 0) {
+            "Voce 1 vuota: registra prima di copiarla"
+        }
+        return source.copyOf()
+    }
+
+    /** Scheda leggibile dentro lo ZIP per FL Studio. */
+    fun flStudioInfo(title: String, beatName: String, bpm: Int, key: String,
+                     totalFrames: Long, voiceCount: Int,
+                     hasBeat: Boolean): String {
+        val seconds = totalFrames.toDouble() / SAMPLE_RATE
+        return buildString {
+            appendLine("Zeno Baby Studio - progetto per FL Studio")
+            appendLine("Titolo: ${title.ifBlank { "Traccia" }}")
+            appendLine("Beat: ${beatName.ifBlank { if (hasBeat) "beat importato" else "nessun beat" }}")
+            appendLine("BPM: ${if (bpm > 0) bpm.toString() else "non riconosciuto"}")
+            appendLine("Tonalità: ${key.ifBlank { "non riconosciuta" }}")
+            appendLine("Sample rate: $SAMPLE_RATE Hz")
+            appendLine("Durata stem: ${"%.3f".format(seconds)} secondi")
+            appendLine("Voci incluse: ${voiceCount.coerceIn(1, LAYERS)}")
+            appendLine()
+            appendLine("Come usarlo in FL Studio:")
+            appendLine("1. Imposta il BPM del progetto FL Studio sul valore qui sopra.")
+            appendLine("2. Trascina Beat e voci nella Playlist, tutti all'inizio (0:00).")
+            appendLine("3. Gli stem WAV hanno la stessa lunghezza e sono già allineati.")
+            appendLine("4. Sono registrazioni pulite: volumi, mute e solo dell'app non sono applicati.")
+            appendLine("5. Il testo è nel file Testo.txt.")
+        }
+    }
+
+    data class BeatAnalysis(val bpm: Int, val key: String)
+
+    /**
+     * Stima BPM e tonalità dal PCM stereo del beat (48 kHz), tutta
+     * offline. BPM: inviluppo degli attacchi + autocorrelazione
+     * 60-180. Tonalità: cromagramma FFT confrontato coi profili
+     * maggiore/minore. È una stima: in editor si può correggere a mano.
+     */
+    fun analyzeBeat(samples: ShortArray): BeatAnalysis {
+        val frames = samples.size / 2
+        if (frames < SAMPLE_RATE * 4) return BeatAnalysis(0, "")
+        val useFrames = min(frames, SAMPLE_RATE * 120)
+        fun mono(frame: Int): Double =
+            (samples[frame * 2].toInt() + samples[frame * 2 + 1].toInt()) / 65536.0
+
+        // --- BPM ---
+        val hop = SAMPLE_RATE / 100 // 10 ms
+        val envSize = useFrames / hop
+        val onset = DoubleArray(envSize)
+        var prevEnergy = 0.0
+        for (i in 0 until envSize) {
+            var sum = 0.0
+            var f = i * hop
+            val end = min(useFrames, f + hop)
+            while (f < end) { val v = mono(f); sum += v * v; f += 8 }
+            val energy = ln(1.0 + sum)
+            onset[i] = max(0.0, energy - prevEnergy)
+            prevEnergy = energy
+        }
+        val mean = onset.average()
+        for (i in onset.indices) onset[i] = max(0.0, onset[i] - mean * 0.5)
+        var bestBpm = 0; var bestScore = -1.0
+        for (bpm in 60..180) {
+            val lag = (6000.0 / bpm).toInt().coerceAtLeast(1)
+            var score = 0.0; var norm = 0.0
+            var i = lag
+            while (i < envSize) {
+                score += onset[i] * onset[i - lag]
+                norm += onset[i] * onset[i]
+                i++
+            }
+            if (norm <= 0.0) continue
+            // Preferenza morbida per tempi trap/rap comuni, senza
+            // schiacciare mezzi/doppi tempi veri.
+            val prior = exp(-((ln(bpm / 125.0)).pow(2)) / (2 * 0.45 * 0.45))
+            val total = score / norm * (0.72 + 0.28 * prior)
+            if (total > bestScore) { bestScore = total; bestBpm = bpm }
+        }
+
+        // --- Tonalità: cromagramma FFT su mono decimato a 12 kHz ---
+        val decim = 4
+        val rate = SAMPLE_RATE / decim
+        val win = 8192
+        val chroma = DoubleArray(12)
+        var start = 0
+        val maxStart = useFrames - win * decim
+        while (start <= maxStart) {
+            val re = DoubleArray(win); val im = DoubleArray(win)
+            for (i in 0 until win) {
+                val hann = 0.5 - 0.5 * cos(2 * Math.PI * i / (win - 1))
+                re[i] = mono(start + i * decim) * hann
+            }
+            fft(re, im)
+            for (bin in 1 until win / 2) {
+                val freq = bin.toDouble() * rate / win
+                if (freq < 50.0 || freq > 2000.0) continue
+                val mag = sqrt(re[bin] * re[bin] + im[bin] * im[bin])
+                if (mag <= 0.0) continue
+                val midi = 69.0 + 12.0 * log2(freq / 440.0)
+                val pc = ((midi.roundToInt() % 12) + 12) % 12
+                // Bassi/pad pesano più degli armonici acuti.
+                chroma[pc] += ln(1.0 + mag) / sqrt(freq / 110.0)
+            }
+            start += win * decim / 2
+        }
+        val major = doubleArrayOf(6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88)
+        val minor = doubleArrayOf(6.33,2.68,3.52,5.38,2.60,3.53,2.54,4.75,3.98,2.69,3.34,3.17)
+        val names = arrayOf("Do","Do#","Re","Mi bemolle","Mi","Fa","Fa#",
+            "Sol","La bemolle","La","Si bemolle","Si")
+        var bestKey = ""; var bestKeyScore = Double.NEGATIVE_INFINITY
+        val chromaMean = chroma.average()
+        for (rootNote in 0..11) {
+            for ((profile, mode) in listOf(major to "maggiore", minor to "minore")) {
+                var score = 0.0
+                for (i in 0..11) score += (chroma[(rootNote + i) % 12] - chromaMean) * profile[i]
+                if (score > bestKeyScore) {
+                    bestKeyScore = score
+                    bestKey = "${names[rootNote]} $mode"
+                }
+            }
+        }
+        return BeatAnalysis(bestBpm, if (chroma.max() > 0.0) bestKey else "")
+    }
+
+    private fun fft(re: DoubleArray, im: DoubleArray) {
+        val n = re.size
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }
+            j = j xor bit
+            if (i < j) {
+                var t = re[i]; re[i] = re[j]; re[j] = t
+                t = im[i]; im[i] = im[j]; im[j] = t
+            }
+        }
+        var len = 2
+        while (len <= n) {
+            val ang = -2 * Math.PI / len
+            val wr = cos(ang); val wi = sin(ang)
+            var i = 0
+            while (i < n) {
+                var cwr = 1.0; var cwi = 0.0
+                for (k in 0 until len / 2) {
+                    val ur = re[i + k]; val ui = im[i + k]
+                    val vr = re[i + k + len / 2] * cwr - im[i + k + len / 2] * cwi
+                    val vi = re[i + k + len / 2] * cwi + im[i + k + len / 2] * cwr
+                    re[i + k] = ur + vr; im[i + k] = ui + vi
+                    re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi
+                    val nextWr = cwr * wr - cwi * wi
+                    cwi = cwr * wi + cwi * wr; cwr = nextWr
+                }
+                i += len
+            }
+            len = len shl 1
+        }
     }
 
     /**
@@ -588,6 +742,9 @@ data class MixSettings(
     var loopStartFrame: Long = -1L,
     var loopEndFrame: Long = -1L,
     var loopEnabled: Boolean = false,
+    var beatBpm: Int = 0,
+    var beatKey: String = "",
+    var exportName: String = "",
 ) {
     fun copyFrom(o: MixSettings) {
         beatVol = o.beatVol; monitorOn = o.monitorOn; monitorVol = o.monitorVol
@@ -595,6 +752,7 @@ data class MixSettings(
         voiceCount = o.voiceCount; recordOffsetMs = o.recordOffsetMs
         loopStartFrame = o.loopStartFrame; loopEndFrame = o.loopEndFrame
         loopEnabled = o.loopEnabled
+        beatBpm = o.beatBpm; beatKey = o.beatKey; exportName = o.exportName
         o.layerVol.copyInto(layerVol); o.layerMute.copyInto(layerMute)
         o.layerLock.copyInto(layerLock); o.layerSolo.copyInto(layerSolo)
         o.layerPan.copyInto(layerPan)
@@ -616,6 +774,9 @@ data class MixSettings(
         // Registrazione sempre manuale: niente loop/punch-out automatico.
         // I campi restano solo per compatibilità con meta già scritti.
         loopStartFrame = -1L; loopEndFrame = -1L; loopEnabled = false
+        beatBpm = if (beatBpm in 40..240) beatBpm else 0
+        beatKey = beatKey.trim().take(40)
+        exportName = exportName.trim().take(80)
         selectedLayer = selectedLayer.coerceIn(0, Logic.LAYERS - 1)
         voiceCount = voiceCount.coerceIn(Logic.DEFAULT_VOICES, Logic.LAYERS)
         selectedLayer = selectedLayer.coerceIn(0, voiceCount - 1)

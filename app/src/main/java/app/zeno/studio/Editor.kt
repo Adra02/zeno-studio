@@ -124,6 +124,12 @@ fun EditorScreen(
     var hasUndo by remember { mutableStateOf(false) }
     var hasRedo by remember { mutableStateOf(false) }
     var showExport by remember { mutableStateOf(false) }
+    var showCopyAllConfirm by remember { mutableStateOf(false) }
+    var showBeatInfoEdit by remember { mutableStateOf(false) }
+    var beatBpm by remember { mutableIntStateOf(0) }
+    var beatKey by remember { mutableStateOf("") }
+    var exportName by remember { mutableStateOf("") }
+    var analyzingBeat by remember { mutableStateOf(false) }
     var showTitleEdit by remember { mutableStateOf(false) }
     var exportTemp by remember { mutableStateOf<File?>(null) }
     var exportProgress by remember { mutableFloatStateOf(-1f) }
@@ -191,6 +197,30 @@ fun EditorScreen(
         store.saveAsync(project, engine.mix) { ok, error ->
             if (!ok && alive) appScope.launch(Dispatchers.Main) {
                 message = "Salvataggio non riuscito: $error"
+            }
+        }
+    }
+    fun analyzeBeat(force: Boolean = false) {
+        val beat = engine.beat ?: return
+        if (analyzingBeat || (!force && beatBpm > 0 && beatKey.isNotBlank())) return
+        analyzingBeat = true
+        appScope.launch(Dispatchers.Default) {
+            val result = runCatching { Logic.analyzeBeat(beat.samples) }
+            withContext(Dispatchers.Main) {
+                analyzingBeat = false
+                if (engine.activeProjectId != project.id) return@withContext
+                result.onSuccess { info ->
+                    if (info.bpm > 0) beatBpm = info.bpm
+                    if (info.key.isNotBlank()) beatKey = info.key
+                    engine.mix.beatBpm = beatBpm
+                    engine.mix.beatKey = beatKey
+                    autosave()
+                    if (force) message =
+                        if (beatBpm > 0) "Beat: $beatBpm BPM · $beatKey ✓"
+                        else "BPM/tonalità non riconosciuti: correggili a mano"
+                }.onFailure {
+                    if (force) message = "Analisi beat non riuscita: ${it.message}"
+                }
             }
         }
     }
@@ -337,6 +367,9 @@ fun EditorScreen(
         monitorVol = engine.mix.monitorVol
         monitorOn = engine.mix.monitorOn
         countIn = engine.mix.countIn
+        beatBpm = engine.mix.beatBpm
+        beatKey = engine.mix.beatKey
+        exportName = engine.mix.exportName
         hasUndo = withContext(Dispatchers.IO) { store.hasUndo(project.id, selectedLayer) }
         hasRedo = withContext(Dispatchers.IO) { store.hasRedo(project.id, selectedLayer) }
         beatError = if (error.startsWith("Beat non leggibile")) error else ""
@@ -345,6 +378,7 @@ fun EditorScreen(
         // Testo in memoria ma non (ancora) su disco: si risalva subito,
         // cosi' alla riapertura non ricompare il placeholder vuoto.
         if (lyrics.isNotBlank()) saveNowAsync()
+        if (engine.beat != null) analyzeBeat()
     }
 
     val activity = context as? android.app.Activity
@@ -512,7 +546,10 @@ fun EditorScreen(
             }.onSuccess { name ->
                 if (alive && engine.activeProjectId == project.id) {
                     beatName = name; beatError = ""; dataTick++
-                    message = "Beat pronto ✓"; autosave()
+                    beatBpm = 0; beatKey = ""
+                    engine.mix.beatBpm = 0; engine.mix.beatKey = ""
+                    message = "Beat pronto ✓ Calcolo BPM e tonalità…"
+                    autosave(); analyzeBeat(force = true)
                 }
             }.onFailure {
                 if (alive) message = "Beat non importato: ${it.message}"
@@ -551,6 +588,45 @@ fun EditorScreen(
         copyExportTo(context, appScope, uri, exportTemp,
             onDone = { message = it })
     }
+    val backupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) appScope.launch {
+            busy = "Creo backup…"
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    syncProject()
+                    store.save(project, engine.mix)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        store.writeBackup(project.id, out)
+                    } ?: throw IllegalStateException("Destinazione non scrivibile")
+                }
+            }
+            busy = ""
+            message = if (result.isSuccess)
+                "Backup progetto salvato ✓ Testo, beat e voci dentro"
+            else "Backup non riuscito: ${result.exceptionOrNull()?.message}"
+        }
+    }
+    val flStudioLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) appScope.launch {
+            busy = "Creo ZIP per FL Studio…"
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    syncProject()
+                    store.save(project, engine.mix)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        engine.exportFlStudioZip(out, title, lyrics, beatName,
+                            beatBpm, beatKey, voiceCount)
+                    } ?: throw IllegalStateException("Destinazione non scrivibile")
+                }
+            }
+            busy = ""
+            message = if (result.isSuccess)
+                "Progetto FL Studio salvato ✓ Beat, voci, testo, BPM e tonalità dentro"
+            else "Export FL Studio non riuscito: ${result.exceptionOrNull()?.message}"
+        }
+    }
     fun export(mp3: Boolean, voiceOnly: Boolean, share: Boolean = false) {
         showExport = false
         if (exportRunning || engine.recording || savingTake) return
@@ -579,9 +655,11 @@ fun EditorScreen(
                     check(mixdownDir.isDirectory || mixdownDir.mkdirs()) {
                         "Cartella export non disponibile"
                     }
+                    val chosen = exportName.trim().ifBlank { title }
                     val tmp = File(mixdownDir,
-                        (if (voiceOnly) "voce" else "traccia") + "-" +
-                            System.nanoTime() + if (mp3) ".mp3" else ".wav")
+                        Logic.sanitizeFileName(chosen,
+                            (if (voiceOnly) "-voce" else "") +
+                                if (mp3) ".mp3" else ".wav"))
                     try {
                         engine.exportTo(tmp, mp3, voiceOnly) { p ->
                             exportProgress = p
@@ -610,7 +688,8 @@ fun EditorScreen(
                         }.onSuccess { message = "Pronto da condividere ✓" }
                             .onFailure { message = "Condivisione non riuscita: ${it.message}" }
                     } else {
-                        val name = Logic.sanitizeFileName(title,
+                        val name = Logic.sanitizeFileName(
+                            exportName.trim().ifBlank { title },
                             (if (voiceOnly) "-voce" else "") + if (mp3) ".mp3" else ".wav")
                         runCatching {
                             if (mp3) exportMp3Launcher.launch(name)
@@ -840,8 +919,7 @@ fun EditorScreen(
     fun applySegmentEdit(delete: Boolean = false, shiftMs: Long = 0L,
                          trimStartMs: Long = 0L, trimEndMs: Long = 0L,
                          gainPercent: Float = 100f,
-                         duplicateShiftMs: Long? = null,
-                         fadeInMs: Long = 0L, fadeOutMs: Long = 0L) {
+                         duplicateShiftMs: Long? = null) {
         val (layer, start, end) = pendingDeleteSegment ?: return
         pendingDeleteSegment = null
         if (engine.recording || recordUiOverride == true) return
@@ -852,7 +930,6 @@ fun EditorScreen(
         busy = when {
             duplicateShiftMs != null -> "Duplico clip…"
             delete -> "Elimino pezzo…"
-            fadeInMs > 0L || fadeOutMs > 0L -> "Applico fade…"
             else -> "Modifico pezzo…"
         }
         appScope.launch(Dispatchers.IO) { takeSaveMutex.withLock {
@@ -873,10 +950,6 @@ fun EditorScreen(
                     duplicateShiftMs != null -> Logic.duplicateSegment(
                         previous, Logic.Segment(start, end),
                         duplicateShiftMs * Logic.SAMPLE_RATE / 1000)
-                    fadeInMs > 0L || fadeOutMs > 0L -> Logic.fadeSegment(
-                        previous, Logic.Segment(start, end),
-                        fadeInMs * Logic.SAMPLE_RATE / 1000,
-                        fadeOutMs * Logic.SAMPLE_RATE / 1000)
                     delete -> Logic.deleteSegment(previous, Logic.Segment(start, end))
                     else -> Logic.editSegment(previous, Logic.Segment(start, end),
                         shiftFrames = shiftMs * Logic.SAMPLE_RATE / 1000,
@@ -898,7 +971,6 @@ fun EditorScreen(
                         (cutsAfter + dest + copiedEnd).filter { it > 0L && it < changed.size }
                             .distinct().sorted().take(2000)
                     }
-                    fadeInMs > 0L || fadeOutMs > 0L -> cutsAfter
                     else -> {
                         val from = start.coerceIn(0L, previous.size.toLong())
                         val to = end.coerceIn(from, previous.size.toLong())
@@ -955,10 +1027,134 @@ fun EditorScreen(
                 message = when {
                     failure != null -> "Pezzo non modificato: $failure"
                     duplicateShiftMs != null -> "Pezzo duplicato ✓"
-                    fadeInMs > 0L || fadeOutMs > 0L -> "Fade applicato ✓"
                     delete -> "Pezzo eliminato ✓ Il resto è rimasto"
                     else -> "Pezzo modificato ✓"
                 }
+            }
+        } }
+    }
+    // Duplica il pezzo di Voce 1 su Voce 2 allo stesso punto
+    // (e viceversa): doppia/sporche senza ricantarlo. Annullabile.
+    fun duplicatePendingSegmentToOtherVoice() {
+        val (layer, start, end) = pendingDeleteSegment ?: return
+        if (layer !in 0..1) return
+        val target = if (layer == 0) 1 else 0
+        pendingDeleteSegment = null
+        if (engine.recording || recordUiOverride == true) return
+        if (engine.mix.layerLock.getOrElse(layer) { false } ||
+            engine.mix.layerLock.getOrElse(target) { false }) {
+            message = "Voce bloccata 🔒 Sbloccala per duplicare"
+            return
+        }
+        busy = "Duplico su ${Logic.voiceName(target)}…"
+        appScope.launch(Dispatchers.IO) { takeSaveMutex.withLock {
+            val source = engine.layers[layer]
+            val previousTarget = engine.layers[target]
+            val originalCuts = store.readCuts(project.id, target)
+            var failure: String? = null
+            var cutsAfter = originalCuts
+            val updated = try {
+                if (source == null) throw IllegalStateException("Pezzo già eliminato")
+                val changed = Logic.copySegmentToLayer(
+                    previousTarget ?: ShortArray(0), source,
+                    Logic.Segment(start, end))
+                cutsAfter = (originalCuts + start + end)
+                    .filter { it > 0L && it < changed.size }
+                    .distinct().sorted().take(2000)
+                store.stashUndo(project.id, target, previousTarget)
+                Wav.writeMono(store.layerFile(project.id, target), changed)
+                store.writeCuts(project.id, target, cutsAfter)
+                changed
+            } catch (e: Exception) {
+                failure = e.message ?: "errore di scrittura"
+                runCatching {
+                    if (previousTarget == null) store.layerFile(project.id, target).delete()
+                    else Wav.writeMono(store.layerFile(project.id, target), previousTarget)
+                }
+                runCatching { store.writeCuts(project.id, target, originalCuts) }
+                previousTarget
+            }
+            store.clearCheckpointAsync(project.id, target)
+            withContext(Dispatchers.Main) {
+                if (engine.activeProjectId == project.id) {
+                    engine.layers[target] = updated
+                    engine.layerPeaks[target] = engine.layerPeaksFor(target)
+                    layerCuts = layerCuts.toMutableList().also { it[target] = cutsAfter }
+                    if (failure == null) {
+                        if (voiceCount < 2) {
+                            voiceCount = 2; engine.mix.voiceCount = 2
+                        }
+                        selectedLayer = target
+                        engine.mix.selectedLayer = target
+                        layerVol = engine.mix.layerVol[target]
+                        hasUndo = true; hasRedo = false
+                        autosave()
+                    }
+                    dataTick++; tick = System.currentTimeMillis()
+                }
+                busy = ""
+                message = if (failure != null) "Pezzo non duplicato: $failure"
+                    else "Pezzo duplicato su ${Logic.voiceName(target)} ✓ Annulla take lo toglie"
+            }
+        } }
+    }
+    // Copia tutta Voce 1 su Voce 2 allo stesso punto: doppia completa.
+    // Se Voce 2 ha già audio, l'UI chiede conferma prima; annullabile.
+    fun copyAllVoice1ToVoice2() {
+        showCopyAllConfirm = false
+        if (!loaded || engine.recording || recordUiOverride == true ||
+            savingTake || busy.isNotBlank()) {
+            message = "Ferma/salva la registrazione prima di copiare"
+            return
+        }
+        if (engine.mix.layerLock.getOrElse(0) { false } ||
+            engine.mix.layerLock.getOrElse(1) { false }) {
+            message = "Voce bloccata 🔒 Sbloccala per copiare"
+            return
+        }
+        busy = "Copio Voce 1 su Voce 2…"
+        appScope.launch(Dispatchers.IO) { takeSaveMutex.withLock {
+            val previousTarget = engine.layers[1]
+            val originalCuts = store.readCuts(project.id, 1)
+            var failure: String? = null
+            var cutsAfter = originalCuts
+            val updated = try {
+                val changed = Logic.copyWholeLayer(engine.layers[0])
+                cutsAfter = store.readCuts(project.id, 0)
+                    .filter { it > 0L && it < changed.size }
+                    .distinct().sorted().take(2000)
+                store.stashUndo(project.id, 1, previousTarget)
+                Wav.writeMono(store.layerFile(project.id, 1), changed)
+                store.writeCuts(project.id, 1, cutsAfter)
+                changed
+            } catch (e: Exception) {
+                failure = e.message ?: "errore di scrittura"
+                runCatching {
+                    if (previousTarget == null) store.layerFile(project.id, 1).delete()
+                    else Wav.writeMono(store.layerFile(project.id, 1), previousTarget)
+                }
+                runCatching { store.writeCuts(project.id, 1, originalCuts) }
+                previousTarget
+            }
+            store.clearCheckpointAsync(project.id, 1)
+            withContext(Dispatchers.Main) {
+                if (engine.activeProjectId == project.id) {
+                    engine.layers[1] = updated
+                    engine.layerPeaks[1] = engine.layerPeaksFor(1)
+                    layerCuts = layerCuts.toMutableList().also { it[1] = cutsAfter }
+                    if (failure == null) {
+                        if (voiceCount < 2) {
+                            voiceCount = 2; engine.mix.voiceCount = 2
+                        }
+                        selectedLayer = 1; engine.mix.selectedLayer = 1
+                        layerVol = engine.mix.layerVol[1]
+                        hasUndo = true; hasRedo = false; autosave()
+                    }
+                    dataTick++; tick = System.currentTimeMillis()
+                }
+                busy = ""
+                message = if (failure != null) "Copia non riuscita: $failure"
+                    else "Voce 1 copiata tutta su Voce 2 ✓ Annulla take la toglie"
             }
         } }
     }
@@ -1054,15 +1250,20 @@ fun EditorScreen(
             Text(
                 "${fmtMs(posMs)} / ${fmtMs(durMs)}" +
                     (if (beatName.isNotBlank()) " · $beatName" else "") +
+                    (if (beatBpm > 0) " · $beatBpm BPM" else "") +
+                    (if (beatKey.isNotBlank()) " · $beatKey" else "") +
+                    (if (analyzingBeat) " · calcolo BPM/tonalità…" else "") +
                     if (engine.recording)
                         " · ● REC ${Logic.voiceName(engine.recordingLayer.coerceAtLeast(0))}"
                     else "",
                 color = if (engine.recording) Red else Grey, fontSize = 13.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                    .clickable { if (engine.beat != null) showBeatInfoEdit = true },
             )
-            // Layer sempre visibili: il record va su quello scelto
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            // Voci solo in Timeline: in Testo niente Voce 1/Voce 2/
+            // +Aggiungi voce, tutto lo spazio al testo.
+            if (tab == 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (i in 0 until voiceCount) {
@@ -1165,6 +1366,27 @@ fun EditorScreen(
                         SmallBtn("+ Zoom") { applyZoom(2f) }
                         Text("Trascina per scorrere · pizzica per zoom",
                             color = Grey, fontSize = 11.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(bottom = 4.dp)) {
+                        SmallBtn("Copia tutta Voce 1 → Voce 2") {
+                            val source = engine.layers[0]
+                            val target = engine.layers[1]
+                            when {
+                                engine.recording || savingTake || busy.isNotBlank() ->
+                                    message = "Ferma/salva la registrazione prima di copiare"
+                                source == null || Logic.takePeak(source) == 0 ->
+                                    message = "Voce 1 vuota: registra prima di copiarla"
+                                engine.mix.layerLock.getOrElse(0) { false } ||
+                                    engine.mix.layerLock.getOrElse(1) { false } ->
+                                    message = "Voce bloccata 🔒 Sbloccala per copiare"
+                                target != null && Logic.takePeak(target) > 0 ->
+                                    showCopyAllConfirm = true
+                                else -> copyAllVoice1ToVoice2()
+                            }
+                        }
+                        Text("doppia completa", color = Grey, fontSize = 11.sp)
                     }
                     val totalFramesTl = durMs * Logic.SAMPLE_RATE / 1000
                     val winFrom = (windowStart * totalFramesTl).toLong()
@@ -1658,15 +1880,17 @@ fun EditorScreen(
                             tick = System.currentTimeMillis()
                         }
                     }
+                    if (layer in 0..1) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SmallBtn("Duplica su ${Logic.voiceName(if (layer == 0) 1 else 0)}") {
+                            duplicatePendingSegmentToOtherVoice()
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         SmallBtn("Duplica dopo") {
                             // Dopo la fine del pezzo: +1 s fisso si
                             // sovrapporrebbe a ogni clip più lungo di 1 s.
                             applySegmentEdit(
                                 duplicateShiftMs = durMsPiece + 100L)
-                        }
-                        SmallBtn("Fade 80ms") {
-                            applySegmentEdit(fadeInMs = 80L, fadeOutMs = 80L)
                         }
                         SmallBtn("🗑 Elimina") { deletePendingSegment() }
                     }
@@ -1688,6 +1912,29 @@ fun EditorScreen(
             },
         )
     }
+    if (showCopyAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showCopyAllConfirm = false },
+            containerColor = Panel,
+            title = { Text("Sostituire Voce 2?", color = Color.White) },
+            text = {
+                Text("Voce 2 ha già una registrazione. Copiando tutta " +
+                    "Voce 1 la sostituisci; Annulla take può ripristinarla.",
+                    color = Grey)
+            },
+            confirmButton = {
+                TextButton(onClick = { copyAllVoice1ToVoice2() }) {
+                    Text("Copia tutta", color = Blue,
+                        fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCopyAllConfirm = false }) {
+                    Text("Annulla", color = Grey)
+                }
+            },
+        )
+    }
     if (showExport) {
         AlertDialog(
             onDismissRequest = { showExport = false },
@@ -1695,16 +1942,107 @@ fun EditorScreen(
             title = { Text("Esporta", color = Color.White) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = exportName,
+                        onValueChange = {
+                            exportName = it.take(80)
+                            engine.mix.exportName = exportName
+                            autosave()
+                        },
+                        label = { Text("Nome export", color = Grey) },
+                        placeholder = { Text(title, color = Grey) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     ExportBtn("Salva traccia MP3") { export(mp3 = true, voiceOnly = false) }
                     ExportBtn("Salva traccia WAV") { export(mp3 = false, voiceOnly = false) }
                     ExportBtn("Salva solo voce MP3") { export(mp3 = true, voiceOnly = true) }
                     ExportBtn("Salva solo voce WAV") { export(mp3 = false, voiceOnly = true) }
                     ExportBtn("Condividi traccia MP3") { export(mp3 = true, voiceOnly = false, share = true) }
                     ExportBtn("Condividi traccia WAV") { export(mp3 = false, voiceOnly = false, share = true) }
+                    ExportBtn("Esporta per FL Studio ZIP") {
+                        showExport = false
+                        if (engine.recording || savingTake) {
+                            message = "Ferma/salva la registrazione prima dell'export"
+                        } else if (engine.totalFrames <= 0) {
+                            message = "Niente da esportare: metti un beat o registra"
+                        } else runCatching {
+                            flStudioLauncher.launch(Logic.sanitizeFileName(
+                                exportName.trim().ifBlank { title },
+                                "-FL-Studio.zip"))
+                        }.onFailure {
+                            message = "Nessuna destinazione per lo ZIP: ${it.message}"
+                        }
+                    }
+                    ExportBtn("Backup progetto ZIP") {
+                        showExport = false
+                        if (engine.recording || savingTake) {
+                            message = "Ferma/salva la registrazione prima del backup"
+                        } else runCatching {
+                            backupLauncher.launch(
+                                Logic.sanitizeFileName(title, "-backup.zip"))
+                        }.onFailure {
+                            message = "Nessuna destinazione per il backup: ${it.message}"
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showExport = false }) {
+                    Text("Annulla", color = Grey)
+                }
+            },
+        )
+    }
+    if (showBeatInfoEdit) {
+        var bpmDraft by remember(beatBpm) {
+            mutableStateOf(if (beatBpm > 0) beatBpm.toString() else "")
+        }
+        var keyDraft by remember(beatKey) { mutableStateOf(beatKey) }
+        AlertDialog(
+            onDismissRequest = { showBeatInfoEdit = false },
+            containerColor = Panel,
+            title = { Text("BPM e tonalità beat", color = Color.White) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Stima automatica: correggila se sai i valori veri.",
+                        color = Grey, fontSize = 13.sp)
+                    OutlinedTextField(value = bpmDraft,
+                        onValueChange = { bpmDraft = it.filter { c -> c.isDigit() }.take(3) },
+                        label = { Text("BPM", color = Grey) }, singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White))
+                    OutlinedTextField(value = keyDraft,
+                        onValueChange = { keyDraft = it.take(40) },
+                        label = { Text("Tonalità", color = Grey) },
+                        placeholder = { Text("Es. Mi bemolle minore", color = Grey) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White))
+                    ExportBtn("Ricalcola dal beat") {
+                        showBeatInfoEdit = false
+                        beatBpm = 0; beatKey = ""
+                        analyzeBeat(force = true)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    beatBpm = bpmDraft.toIntOrNull()?.takeIf { it in 40..240 } ?: 0
+                    beatKey = keyDraft.trim()
+                    engine.mix.beatBpm = beatBpm
+                    engine.mix.beatKey = beatKey
+                    showBeatInfoEdit = false; autosave()
+                }) { Text("Fatto", color = Blue, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBeatInfoEdit = false }) {
                     Text("Annulla", color = Grey)
                 }
             },

@@ -445,20 +445,34 @@ class LogicTest {
         assertArrayEquals(before, samples)
     }
 
-    @Test fun duplicazioneEFadeNonSovrascrivonoTakeEsistenti() {
+    @Test fun duplicazioneNonSovrascriveTakeEsistenti() {
         val base = shortArrayOf(0, 100, 200, 300, 0, 0, 0, 0, 0, 0)
         val duplicated = Logic.duplicateSegment(base, Logic.Segment(1, 4), 5)
         assertArrayEquals(shortArrayOf(0, 100, 200, 300, 0, 0, 100, 200, 300, 0), duplicated)
-        val faded = Logic.fadeSegment(base, Logic.Segment(1, 4), 3, 3)
-        assertEquals(0, faded[1].toInt())
-        assertEquals(0, faded[3].toInt())
-        assertEquals(100, faded[2].toInt())
         val occupied = shortArrayOf(0, 100, 200, 300, 0, 800, 900, 0)
         try {
             Logic.duplicateSegment(occupied, Logic.Segment(1, 4), 4)
             throw AssertionError("La duplicazione non deve sovrascrivere una take esistente")
         } catch (expected: IllegalArgumentException) {
             assertTrue(expected.message.orEmpty().contains("occupata"))
+        }
+    }
+
+    @Test fun duplicaPezzoVoce1SuVoce2StessoPunto() {
+        val voce1 = shortArrayOf(0, 0, 100, 200, 300, 0)
+        val voce2Vuota = Logic.copySegmentToLayer(
+            ShortArray(0), voce1, Logic.Segment(2, 5))
+        assertArrayEquals(shortArrayOf(0, 0, 100, 200, 300), voce2Vuota)
+        val voce2ConAltro = shortArrayOf(0, 0, 0, 0, 0, 0, 900)
+        assertArrayEquals(
+            shortArrayOf(0, 0, 100, 200, 300, 0, 900),
+            Logic.copySegmentToLayer(voce2ConAltro, voce1, Logic.Segment(2, 5)))
+        try {
+            Logic.copySegmentToLayer(
+                shortArrayOf(0, 0, 800, 0, 0), voce1, Logic.Segment(2, 5))
+            throw AssertionError("Non deve sovrascrivere Voce 2")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("occupato"))
         }
     }
 
@@ -477,6 +491,51 @@ class LogicTest {
         copy.recordOffsetMs = 900
         copy.sanitize()
         assertEquals(300, copy.recordOffsetMs)
+    }
+
+    @Test fun analisiBeatBpmETonalita() {
+        // Click a 120 BPM + accordo Mi bemolle minore (Eb-Gb-Bb).
+        val seconds = 12
+        val frames = Logic.SAMPLE_RATE * seconds
+        val pcm = ShortArray(frames * 2)
+        val freqs = listOf(155.56, 185.0, 233.08, 311.13)
+        for (i in 0 until frames) {
+            var v = 0.0
+            for (f in freqs) v += sin(2 * PI * f * i / Logic.SAMPLE_RATE) * 1800
+            val beatPos = i % (Logic.SAMPLE_RATE / 2)
+            if (beatPos < 1200) v += (1200 - beatPos) * 12.0
+            val sample = v.toInt().coerceIn(-30000, 30000).toShort()
+            pcm[i * 2] = sample; pcm[i * 2 + 1] = sample
+        }
+        val info = Logic.analyzeBeat(pcm)
+        assertTrue("BPM stimato ${info.bpm}", info.bpm in 116..124)
+        assertEquals("Mi bemolle minore", info.key)
+        assertEquals(0, Logic.analyzeBeat(ShortArray(100)).bpm)
+        val mix = MixSettings(beatBpm = info.bpm, beatKey = info.key,
+            exportName = "Mia traccia")
+        val copy = MixSettings().apply { copyFrom(mix) }
+        assertEquals(info.bpm, copy.beatBpm)
+        assertEquals(info.key, copy.beatKey)
+        assertEquals("Mia traccia", copy.exportName)
+    }
+
+    @Test fun copiaTuttaVoce1SuVoce2EInfoFlStudio() {
+        val voce1 = shortArrayOf(0, 100, -200, 0)
+        val copia = Logic.copyWholeLayer(voce1)
+        assertArrayEquals(voce1, copia)
+        copia[1] = 999
+        assertEquals(100, voce1[1].toInt()) // copia indipendente
+        try {
+            Logic.copyWholeLayer(shortArrayOf(0, 0))
+            throw AssertionError("Voce vuota non copiabile")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("vuota"))
+        }
+        val info = Logic.flStudioInfo("Vada come vada", "beat.mp3", 125,
+            "Mi bemolle minore", Logic.SAMPLE_RATE * 10L, 2, true)
+        assertTrue(info.contains("BPM: 125"))
+        assertTrue(info.contains("Tonalità: Mi bemolle minore"))
+        assertTrue(info.contains("già allineati"))
     }
 
     @Test fun tempoPrecisoBarraBianca() {
