@@ -513,7 +513,7 @@ object Logic {
                      hasBeat: Boolean): String {
         val seconds = totalFrames.toDouble() / SAMPLE_RATE
         return buildString {
-            appendLine("Zeno Baby Studio - progetto per FL Studio")
+            appendLine("Zeno REC - progetto per FL Studio")
             appendLine("Titolo: ${title.ifBlank { "Traccia" }}")
             appendLine("Beat: ${beatName.ifBlank { if (hasBeat) "beat importato" else "nessun beat" }}")
             appendLine("BPM: ${if (bpm > 0) bpm.toString() else "non riconosciuto"}")

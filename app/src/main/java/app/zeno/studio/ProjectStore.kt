@@ -12,7 +12,7 @@ import java.util.zip.ZipOutputStream
 
 /**
  * Progetti locali, nessun account, nessuna rete.
- * Import automatico da ZENO ("Apri in Studio": SEND_MULTIPLE testo+beat),
+ * Import automatico da ZENO ("Apri in Zeno REC": SEND_MULTIPLE testo+beat),
  * zip testo+beat, file separati, Condividi.
  * Salvataggi su executor singolo: mai blocchi sul main thread, mai gare.
  */
@@ -567,7 +567,7 @@ class ProjectStore(context: Context) {
             .sortedBy { it.name }
         ZipOutputStream(out.buffered()).use { zip ->
             zip.putNextEntry(ZipEntry(BACKUP_MARKER))
-            zip.write("Zeno Baby Studio backup v1\n".toByteArray(Charsets.UTF_8))
+            zip.write("Zeno REC backup v1\n".toByteArray(Charsets.UTF_8))
             zip.closeEntry()
             for (file in names) {
                 zip.putNextEntry(ZipEntry("project/" + file.name))
@@ -589,7 +589,7 @@ class ProjectStore(context: Context) {
                 var entry = zip.nextEntry
                 var count = 0
                 while (entry != null && ++count <= 100) {
-                    if (entry.name == BACKUP_MARKER) return@use true
+                    if (entry.name == BACKUP_MARKER || entry.name == BACKUP_MARKER_LEGACY) return@use true
                     entry = zip.nextEntry
                 }
                 false
@@ -612,7 +612,7 @@ class ProjectStore(context: Context) {
                     require(++entries <= 100) { "Backup con troppi file" }
                     val name = entry.name.removePrefix("project/")
                     when {
-                        entry.name == BACKUP_MARKER -> marker = true
+                        entry.name == BACKUP_MARKER || entry.name == BACKUP_MARKER_LEGACY -> marker = true
                         !entry.isDirectory && isBackupFile(name) -> {
                             val dest = File(dir(p.id), name)
                             dest.outputStream().buffered().use { out ->
@@ -642,7 +642,7 @@ class ProjectStore(context: Context) {
                     entry = zip.nextEntry
                 }
             }
-            require(marker) { "Questo ZIP non è un backup Zeno Baby Studio" }
+            require(marker) { "Questo ZIP non è un backup Zeno REC" }
             val restored = load(p.id)
                 ?: throw IllegalStateException("Backup senza progetto valido")
             val mix = MixSettings(); loadMix(p.id, mix)
@@ -654,7 +654,7 @@ class ProjectStore(context: Context) {
     }
 
     /**
-     * Progetto automatico da condivisione ("Apri in Studio" da ZENO):
+     * Progetto automatico da condivisione ("Apri in Zeno REC" da ZENO):
      * testo (.txt o EXTRA_TEXT) + beat audio insieme, o zip.
      * Se non c'è niente di valido non lascia un progetto vuoto orfano. Solo IO.
      */
@@ -723,7 +723,7 @@ class ProjectStore(context: Context) {
             }
             require(found) { "Nella condivisione non c'è testo né beat" }
             require(!textExpected || p.lyrics.isNotBlank()) {
-                "Il testo da ZENO non è arrivato: riprova con Apri in Studio"
+                "Il testo da ZENO non è arrivato: riprova con Apri in Zeno REC"
             }
             if (subject.isNullOrBlank()) {
                 p.title = Logic.deriveTitle(p.lyrics) ?: p.title
@@ -856,7 +856,7 @@ class ProjectStore(context: Context) {
             }
             require(foundText || foundBeat) { "Nello zip non c'è testo né beat" }
             require(!textSeen || foundText) {
-                "Nello zip il file testo è vuoto: riprova con Apri in Studio"
+                "Nello zip il file testo è vuoto: riprova con Apri in Zeno REC"
             }
             if (p.lyrics.isNotBlank() && subject.isNullOrBlank()) {
                 p.title = Logic.deriveTitle(p.lyrics) ?: p.title
@@ -875,6 +875,8 @@ class ProjectStore(context: Context) {
         const val MAX_TEXT_BYTES = 512 * 1024
         const val MAX_BEAT_BYTES = 300L * 1024 * 1024
         const val MAX_BACKUP_BYTES = 700L * 1024 * 1024
-        const val BACKUP_MARKER = "zeno-baby-studio-backup.txt"
+        const val BACKUP_MARKER = "zeno-rec-backup.txt"
+        // Backup creati prima del cambio nome: restano ripristinabili.
+        const val BACKUP_MARKER_LEGACY = "zeno-baby-studio-backup.txt"
     }
 }

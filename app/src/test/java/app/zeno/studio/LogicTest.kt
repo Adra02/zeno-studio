@@ -533,6 +533,7 @@ class LogicTest {
         }
         val info = Logic.flStudioInfo("Vada come vada", "beat.mp3", 125,
             "Mi bemolle minore", Logic.SAMPLE_RATE * 10L, 2, true)
+        assertTrue(info.contains("Zeno REC"))
         assertTrue(info.contains("BPM: 125"))
         assertTrue(info.contains("Tonalità: Mi bemolle minore"))
         assertTrue(info.contains("già allineati"))

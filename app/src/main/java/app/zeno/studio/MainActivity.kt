@@ -287,7 +287,7 @@ fun StudioApp(store: ProjectStore, importRequest: State<Pair<Int, Intent>?>) {
         runCatching { context.startActivity(intent) }
             .onFailure {
                 message = if (it is ActivityNotFoundException)
-                    "Apri/aggiorna ZENO: serve la versione con la lista progetti per Studio."
+                    "Apri/aggiorna ZENO: serve la versione con la lista progetti per Zeno REC."
                 else "Non riesco ad aprire ZENO: ${it.message}"
             }
     }
@@ -461,7 +461,7 @@ fun HomeScreen(
     }
     Column(Modifier.fillMaxSize().padding(20.dp)) {
         Spacer(Modifier.height(24.dp))
-        Text("Zeno Baby Studio", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text("Zeno REC", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Text("Registra sul beat. Tutto manuale, nessun account.",
             color = Grey, fontSize = 15.sp)
         val recentProject = projects.maxByOrNull { it.updatedAt }

@@ -7,7 +7,7 @@
 </defs>
 <rect width="500" height="500" rx="112" fill="url(#bg)"/>
 <rect x="1" y="1" width="498" height="498" rx="111" fill="none" stroke="#ffffff" stroke-opacity=".10"/>
-<!-- Z originale ZENO, leggermente ridotta e spostata per la versione Baby Studio -->
+<!-- Z originale ZENO, leggermente ridotta e spostata per la versione Zeno REC -->
 <g transform="translate(-14,-30) scale(.94)">
 <path d="M118 118 H392 L392 176 L205 338 H392 V392 H108 V334 L295 172 H118 Z" fill="url(#silver)"/>
 <path d="M118 118 H392 L392 176 L205 338 H392 V392 H108 V334 L295 172 H118 Z" fill="none" stroke="#fff" stroke-opacity=".35"/>

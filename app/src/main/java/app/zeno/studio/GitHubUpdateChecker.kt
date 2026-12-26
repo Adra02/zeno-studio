@@ -117,7 +117,7 @@ class GitHubUpdateChecker(context: Context) {
                 when (install(apk)) {
                     InstallResult.NEEDS_PERMISSION -> main.post {
                         onError?.invoke(
-                            "Consenti l'installazione da Zeno Baby Studio " +
+                            "Consenti l'installazione da Zeno REC " +
                                 "nelle impostazioni aperte, poi tocca " +
                                 "di nuovo Aggiorna")
                     }
@@ -336,18 +336,18 @@ class GitHubUpdateChecker(context: Context) {
         val flags = if (Build.VERSION.SDK_INT >= 28)
             PackageManager.GET_SIGNING_CERTIFICATES else @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
         val archive = pm.getPackageArchiveInfo(apk.absolutePath, flags)
-            ?: throw UpdateException("package_mismatch", "Il file scaricato non è Zeno Baby Studio: non lo installo.")
+            ?: throw UpdateException("package_mismatch", "Il file scaricato non è Zeno REC: non lo installo.")
         if (archive.packageName != appContext.packageName)
-            throw UpdateException("package_mismatch", "Il file scaricato non è Zeno Baby Studio: non lo installo.")
+            throw UpdateException("package_mismatch", "Il file scaricato non è Zeno REC: non lo installo.")
         val archiveCode = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode
             else @Suppress("DEPRECATION") archive.versionCode.toLong()
         if (archiveCode <= currentVersion().second)
             throw UpdateException("not_newer",
-                "Il file scaricato non è più nuovo di Zeno Baby Studio installata: non serve installarlo.")
+                "Il file scaricato non è più nuovo di Zeno REC installata: non serve installarlo.")
         val installed = pm.getPackageInfo(appContext.packageName, flags)
         if (signaturesOf(archive) != signaturesOf(installed) || signaturesOf(archive).isEmpty())
             throw UpdateException("signature_mismatch",
-                "Questo aggiornamento non ha la stessa firma di Zeno Baby Studio installata: per sicurezza non lo installo. Progetti e dati restano come sono.")
+                "Questo aggiornamento non ha la stessa firma di Zeno REC installata: per sicurezza non lo installo. Progetti e dati restano come sono.")
     }
 
     private fun signaturesOf(info: android.content.pm.PackageInfo): Set<String> {
@@ -438,7 +438,7 @@ class GitHubUpdateChecker(context: Context) {
             connectTimeout = 30_000
             readTimeout = 180_000
             useCaches = false
-            setRequestProperty("User-Agent", "ZenoBabyStudio-Android")
+            setRequestProperty("User-Agent", "ZenoREC-Android")
             if (accept != null) setRequestProperty("Accept", accept)
         }
 
