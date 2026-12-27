@@ -74,7 +74,7 @@ class RecProjectSyncPort(context: Context, private val store: ProjectStore) : Pr
             beatFile.copyTo(beat, overwrite = true)
             // Decoded-PCM cache belongs to the previous beat bytes.
             runCatching { store.beatCacheFile(localId).delete() }
-        } else if (remote.beatPath == null) {
+        } else if (shouldClearLocalBeat(remote.beatPath, remote.beatName, remote.beatSha256)) {
             runCatching { beat.delete() }; runCatching { store.beatCacheFile(localId).delete() }
         }
         val mix = MixSettings(); store.loadMix(localId, mix)
@@ -98,7 +98,16 @@ class RecProjectSyncPort(context: Context, private val store: ProjectStore) : Pr
         val dir = File(app.noBackupFilesDir, "zeno-sync/conflicts/${project.syncId.replace('-', '_')}").apply { mkdirs() }
         val dest = File(dir, "rec-full-r$remoteRevision-${System.currentTimeMillis()}.zip")
         // Conflict recovery must retain shared lyrics/beat as well as recording lanes and mix settings.
-        runCatching { StableSnapshot.zip(store.dir(project.localId), dest) }
+        runCatching {
+            StableSnapshot.zip(store.dir(project.localId), dest)
+            // Same content already kept: do not pile up identical copies.
+            val hash = SupabaseProjectSync.sha256(dest)
+            val duplicate = dir.listFiles()?.any {
+                it.isFile && it != dest && it.length() == dest.length() &&
+                    SupabaseProjectSync.sha256(it) == hash
+            } == true
+            if (duplicate) dest.delete()
+        }
     }
 
     /** Only independent REC data is in this lane; lyrics and beat are synced once in the shared lane. */
@@ -129,6 +138,11 @@ class RecProjectSyncPort(context: Context, private val store: ProjectStore) : Pr
                 } else {
                     file.copyTo(target, overwrite = true)
                 }
+            }
+            // A snapshot without meta would restore as "delete every lane":
+            // always carry a meta entry, even for a brand-new project.
+            if (!File(temp, "meta.properties").isFile) {
+                File(temp, "meta.properties").writeText("beatVol=1.0\n", Charsets.ISO_8859_1)
             }
             StableSnapshot.zip(temp, destination)
             return destination
