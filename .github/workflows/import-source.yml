@@ -1,0 +1,18 @@
+name: Import source
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect ZIP
+        run: |
+          ls -la
+          for z in *.zip; do echo "ZIP=$z"; unzip -l "$z"; done
+          mkdir -p /tmp/x
+          unzip -q -o *.zip -d /tmp/x
+          find /tmp/x -maxdepth 4 -type f | sort
+          grep -RInE "0\.36\.0|3\.1\.30|versionName|versionCode|VERSION" /tmp/x --exclude-dir=node_modules --exclude-dir=.git | head -n 300 || true
