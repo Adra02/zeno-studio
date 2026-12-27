@@ -40,12 +40,12 @@ jobs:
       - name: Build and verify APK
         run: |
           set -euxo pipefail
-          export ZENO_SUPABASE_URL=$(sed -n 's/.*ZENO_SUPABASE_URL:[[:space:]]*//p' /tmp/android-old.yml | head -1)
-          export ZENO_SUPABASE_ANON_KEY=$(sed -n 's/.*ZENO_SUPABASE_ANON_KEY:[[:space:]]*//p' /tmp/android-old.yml | head -1)
-          test -n "$ZENO_SUPABASE_URL"
-          test -n "$ZENO_SUPABASE_ANON_KEY"
-          gradle --no-daemon testDebugUnitTest assembleRelease
-          APK=app/build/outputs/apk/release/app-release.apk
+          export SUPABASE_URL='${{ vars.SUPABASE_URL }}'
+          export SUPABASE_ANON_KEY='${{ vars.SUPABASE_ANON_KEY }}'
+          test -n "$SUPABASE_URL"
+          test -n "$SUPABASE_ANON_KEY"
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+          APK=app/build/outputs/apk/debug/app-debug.apk
           test -f "$APK"
           cp "$APK" studio.apk
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
