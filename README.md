@@ -1,6 +1,6 @@
 # Zeno REC Android
 
-App Android nativa Kotlin + Jetpack Compose. Versione corrente **0.38.0** (versionCode 38), con account Zeno e sincronizzazione.
+App Android nativa Kotlin + Jetpack Compose. Versione corrente **0.39.0** (versionCode 39), con account Zeno e sincronizzazione.
 
 La registrazione, le tracce vocali, le lane, i tagli, undo/redo, i mix e gli export restano nel modello locale già esistente. Non sono stati aggiunti plugin audio, VST, Auto-Tune o correzione dell'intonazione.
 

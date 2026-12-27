@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -632,12 +634,20 @@ fun HomeScreen(
         ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onRestoreBackup(uri)
     }
-    Column(Modifier.fillMaxSize().padding(20.dp)) {
+    val recentProject = projects.maxByOrNull { it.updatedAt }
+    val otherProjects = projects.filter { it.id != recentProject?.id }
+    // One scroll for the whole home: header/actions/messages must never
+    // squeeze "Altri progetti" below the screen or leave it unreachable.
+    LazyColumn(
+        Modifier.fillMaxSize().navigationBarsPadding(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 32.dp),
+    ) {
+      item(key = "home-header-actions") {
+        Column {
         Spacer(Modifier.height(24.dp))
         Text("Zeno REC", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Text("Registra sul beat. Audio e progetti si sincronizzano con il tuo account Zeno.",
             color = Grey, fontSize = 15.sp)
-        val recentProject = projects.maxByOrNull { it.updatedAt }
         if (recentProject != null) {
             Spacer(Modifier.height(18.dp))
             Column(
@@ -698,7 +708,6 @@ fun HomeScreen(
                 modifier = Modifier.padding(top = 10.dp))
         }
         Spacer(Modifier.height(18.dp))
-        val otherProjects = projects.filter { it.id != recentProject?.id }
         Text(if (recentProject == null) "I tuoi progetti" else "Altri progetti",
             color = Color.White, fontSize = 18.sp,
             fontWeight = FontWeight.SemiBold)
@@ -711,8 +720,9 @@ fun HomeScreen(
                 color = Grey, fontSize = 14.sp,
                 modifier = Modifier.padding(top = 10.dp))
         }
-        LazyColumn(Modifier.weight(1f)) {
-            items(otherProjects, key = { it.id }) { p ->
+        }
+      }
+      items(otherProjects, key = { it.id }) { p ->
                 var confirmDelete by remember(p.id) { mutableStateOf(false) }
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 6.dp)
@@ -747,8 +757,8 @@ fun HomeScreen(
                         }
                     }
                 }
-            }
-        }
+      }
+      item(key = "home-footer") {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(if (versionName.isNotBlank()) "Versione $versionName"
@@ -758,6 +768,7 @@ fun HomeScreen(
                 Text("Controlla aggiornamenti", color = Blue, fontSize = 13.sp)
             }
         }
+      }
     }
     renameTarget?.let { target ->
         var draft by remember(target.id) { mutableStateOf(target.title) }
