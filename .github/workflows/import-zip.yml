@@ -22,10 +22,15 @@ jobs:
           rm -rf /tmp/zeno-import
           mkdir -p /tmp/zeno-import
           unzip -q "$zip" -d /tmp/zeno-import
-          src="/tmp/zeno-import/Zeno-Mobile-Google-Sync/rec"
-          test -d "$src"
-          grep -E 'version(Code|Name)' "$src/app/build.gradle"
-          grep -q 'versionName = "0.38.0"' "$src/app/build.gradle"
+          find /tmp/zeno-import -maxdepth 4 -print | sort
+          base="/tmp/zeno-import/Zeno-Mobile-Google-Sync/rec"
+          test -d "$base"
+          gradle="$(grep -rl 'versionName = "0.38.0"' "$base" --include='build.gradle' --include='build.gradle.kts' | head -n 1)"
+          test -n "$gradle"
+          grep -E 'version(Code|Name)' "$gradle"
+          src="$(dirname "$(dirname "$gradle")")"
+          echo "Sorgente REC: $src"
+          test -f "$src/settings.gradle" -o -f "$src/settings.gradle.kts"
           rsync -a --delete --exclude '.git/' --exclude '.github/' --exclude "$zip" "$src/" ./
           rm -f "$zip"
           git config user.name "Adra02"
