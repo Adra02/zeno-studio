@@ -10,9 +10,17 @@ jobs:
       - uses: actions/checkout@v4
       - name: Inspect ZIP
         run: |
-          ls -la
-          for z in *.zip; do echo "ZIP=$z"; unzip -l "$z"; done
+          ls -la *.zip
+          Z=Zeno-REC-0.36.0-Start-3.1.30-sync-fix-sorgente.zip
+          sha256sum "$Z"
+          unzip -l "$Z" | head -n 60
+          echo ---TAIL---
+          unzip -l "$Z" | tail -n 60
           mkdir -p /tmp/x
-          unzip -q -o *.zip -d /tmp/x
-          find /tmp/x -maxdepth 4 -type f | sort
-          grep -RInE "0\.36\.0|3\.1\.30|versionName|versionCode|VERSION" /tmp/x --exclude-dir=node_modules --exclude-dir=.git | head -n 300 || true
+          unzip -q -o "$Z" -d /tmp/x
+          echo ---TOP---
+          find /tmp/x -maxdepth 3 | sort | head -n 200
+          echo ---VERSIONS---
+          grep -RInE "0\.36\.0|3\.1\.30|versionName|versionCode" /tmp/x --exclude-dir=node_modules --exclude-dir=.git --exclude='*.zip' --exclude='*.apk' | head -n 200 || true
+          echo ---NESTED---
+          find /tmp/x -type f \( -name '*.zip' -o -name '*.apk' -o -name '*.keystore' -o -name '*.jks' \) -exec ls -l {} \;
