@@ -17,9 +17,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sed -i 's/test "$code" = "37"/test "$code" = "38"/; s/test "$name" = "0.37.0"/test "$name" = "0.38.0"/' .github/workflows/android.yml
-          grep -F 'test "$code" = "38"' .github/workflows/android.yml
-          grep -F 'test "$name" = "0.38.0"' .github/workflows/android.yml
+          sed -i "s/versionCode='37'/versionCode='38'/; s/versionName='0.37.0'/versionName='0.38.0'/" .github/workflows/android.yml
+          grep -F "versionCode='38'" .github/workflows/android.yml
+          grep -F "versionName='0.38.0'" .github/workflows/android.yml
           rm -f .github/workflows/import-zip.yml .github/workflows/cleanup.yml "Zeno-REC-0.38.0-Start-3.1.32-sync-fix-sorgente.zip"
           git config user.name "Adra02"
           git config user.email "Adra02@users.noreply.github.com"
