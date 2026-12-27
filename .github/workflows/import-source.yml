@@ -20,8 +20,8 @@ jobs:
           unzip -q -o "$Z" -d /tmp/x
           SRC=/tmp/x/Zeno-Mobile-Google-Sync/rec
           test -d "$SRC/app"
-          grep -q "versionCode 36" "$SRC/app/build.gradle"
-          grep -q "versionName '0.36.0'" "$SRC/app/build.gradle"
+          grep -E "versionCode|versionName" "$SRC/app/build.gradle.kts"; grep -Eq 'versionCode[[:space:]]*=[[:space:]]*36' "$SRC/app/build.gradle.kts"
+          grep -q '0.36.0' "$SRC/app/build.gradle.kts"
           echo ---ANDROID-YML-DIFF---
           diff -u /tmp/android-old.yml "$SRC/.github/workflows/android.yml" || true
           rsync -a --delete --exclude='.git/' --exclude='.github/workflows/' "$SRC/" ./
