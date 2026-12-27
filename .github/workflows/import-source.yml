@@ -26,8 +26,8 @@ jobs:
           diff -u /tmp/android-old.yml "$SRC/.github/workflows/android.yml" || true
           rsync -a --delete --exclude='.git/' --exclude='.github/workflows/' "$SRC/" ./
           rm -rf app/build build .gradle local.properties
-          find . -path ./.git -prune -o -type f -name '*.zip' -print -delete
-          find . -path ./.git -prune -o -type f -name '*.apk' -print -delete
+          find . -path ./.git -prune -o -type f -name '*.zip' -print -exec rm -f {} +
+          find . -path ./.git -prune -o -type f -name '*.apk' -print -exec rm -f {} +
           ls -la
           git status --short
       - uses: actions/setup-java@v4
