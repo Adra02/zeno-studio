@@ -356,7 +356,10 @@ grant execute on function public.zeno_commit_project_version(uuid,bigint,uuid,uu
 alter table storage.objects enable row level security;
 insert into storage.buckets(id, name, public, file_size_limit)
 values ('zeno-private', 'zeno-private', false, 50000000)
-on conflict (id) do update set public = false, file_size_limit = 50000000;
+-- allowed_mime_types = null: a bucket created by hand with a MIME
+-- restriction must not reject snapshot/beat uploads forever.
+on conflict (id) do update set public = false, file_size_limit = 50000000,
+    allowed_mime_types = null;
 
 drop policy if exists "zeno private select own" on storage.objects;
 create policy "zeno private select own" on storage.objects

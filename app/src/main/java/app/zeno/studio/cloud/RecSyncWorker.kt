@@ -30,10 +30,14 @@ class RecSyncWorker(context: Context, params: WorkerParameters) : Worker(context
             val auth = SupabaseAuth(applicationContext, "app.zeno.studio://auth-callback")
             if (auth.validSession() == null) return Result.success()
             val store = ProjectStore(applicationContext)
-            SupabaseProjectSync(applicationContext, auth, RecProjectSyncPort(applicationContext, store), "rec").syncNow()
-            Result.success()
+            val result = SupabaseProjectSync(applicationContext, auth, RecProjectSyncPort(applicationContext, store), "rec").syncNow()
+            // A partial sync (some projects still waiting) is not "done":
+            // WorkManager retries with exponential backoff instead of
+            // silently consuming the request until the periodic run.
+            if (result.warnings > 0 && runAttemptCount < 5) Result.retry()
+            else Result.success()
         } catch (_: Exception) {
-            Result.retry()
+            if (runAttemptCount < 8) Result.retry() else Result.success()
         }
     }
 }

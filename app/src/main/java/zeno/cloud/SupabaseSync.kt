@@ -21,32 +21,156 @@ const val APP_START = "start"
 class MissingStorageObjectException(val objectPath: String) :
     IllegalStateException("Un file del progetto non è presente nel cloud. Il testo è stato conservato e la sincronizzazione continua.")
 
+/** How a sync line must be coloured: green success, amber warning, red error. */
+enum class SyncSeverity { SUCCESS, WARNING, ERROR, INFO }
+
+data class SyncMessageLine(val text: String, val severity: SyncSeverity)
+
+/**
+ * Why an upload/commit failed, decided from the raw error the user never sees.
+ * The 0.37 screenshot ("Riprova tra poco" for everything) hid the real cause:
+ * downloads worked, so auth/network were fine; the upload error fell into the
+ * generic bucket, which means a deterministic Storage/RPC rejection such as
+ * 409 Duplicate on a content-addressed object that already exists, an RLS
+ * update denial on upsert (HTTP 400 with a 403 body), a bucket MIME
+ * restriction, or an RPC 400 for a legacy storage pointer echoed back.
+ * Each kind now has its own recovery (skip existing object, MIME fallback,
+ * pointer sanitisation) and its own clear Italian message.
+ */
+enum class SyncErrorKind {
+    TRANSIENT, DUPLICATE, MIME, PERMISSION, VALIDATION,
+    NOT_FOUND, AUTH, TOO_LARGE, QUOTA, LOCAL_FILE, UNKNOWN,
+}
+
+fun classifySyncError(error: Throwable): SyncErrorKind {
+    val raw = error.message.orEmpty()
+    val lower = raw.lowercase()
+    return when {
+        error is MissingStorageObjectException -> SyncErrorKind.NOT_FOUND
+        "duplicate" in lower || "already exists" in lower ||
+            "http 409" in lower || "23505" in lower -> SyncErrorKind.DUPLICATE
+        "invalidmimetype" in lower || "invalid mime" in lower ||
+            "mime type" in lower && "not allowed" in lower -> SyncErrorKind.MIME
+        "row-level security" in lower || "row level security" in lower ||
+            "accessdenied" in lower || "access denied" in lower ||
+            "permission denied for" in lower -> SyncErrorKind.PERMISSION
+        "nosuchbucket" in lower || "bucket not found" in lower -> SyncErrorKind.NOT_FOUND
+        "object not found" in lower || "nosuchkey" in lower ||
+            "not_found" in lower -> SyncErrorKind.NOT_FOUND
+        "http 413" in lower || "payload too large" in lower ||
+            "entitytoolarge" in lower || "file troppo grande" in lower ||
+            "oltre la dimensione" in lower -> SyncErrorKind.TOO_LARGE
+        "http 507" in lower || "quota" in lower ||
+            "storage limit" in lower -> SyncErrorKind.QUOTA
+        "http 401" in lower || "http 403" in lower ||
+            "jwt expired" in lower || "invalid jwt" in lower ||
+            "accedi prima" in lower -> SyncErrorKind.AUTH
+        "invalid beat storage path" in lower ||
+            "invalid snapshot storage path" in lower ||
+            "must be supplied together" in lower ||
+            "invalid source app" in lower ||
+            "not owned by current user" in lower ||
+            "http 400" in lower || "http 422" in lower ||
+            "pgrst" in lower -> SyncErrorKind.VALIDATION
+        "file sync non valido" in lower ||
+            "non contiene dati sincronizzabili" in lower ||
+            (error is java.io.FileNotFoundException) -> SyncErrorKind.LOCAL_FILE
+        "unknownhost" in lower || "unable to resolve host" in lower ||
+            "connectexception" in lower || "failed to connect" in lower ||
+            "timeout" in lower || "timed out" in lower ||
+            "http 408" in lower || "http 429" in lower ||
+            Regex("http 5\\d\\d").containsMatchIn(lower) ||
+            "broken pipe" in lower || "connection reset" in lower ||
+            "sslhandshake" in lower || "caricamento cloud non confermato" in lower ||
+            error is java.io.IOException -> SyncErrorKind.TRANSIENT
+        else -> SyncErrorKind.UNKNOWN
+    }
+}
+
+/** Total attempts for one project inside a single sync (storage/commit retry below this). */
+fun syncProjectMaxAttempts(error: Throwable): Int = when (classifySyncError(error)) {
+    // A fresh remote head + skip-existing storage can fix these on a re-try.
+    SyncErrorKind.TRANSIENT, SyncErrorKind.DUPLICATE,
+    SyncErrorKind.MIME, SyncErrorKind.PERMISSION -> 3
+    // Pointer sanitisation/refresh may fix it once; then stop hammering.
+    SyncErrorKind.VALIDATION, SyncErrorKind.UNKNOWN -> 2
+    else -> 1
+}
+
 /** Simple Italian only: never expose raw Supabase/HTTP/JSON errors to Alessandro. */
 fun friendlySyncError(error: Throwable): String {
     val raw = error.message.orEmpty()
     return when {
-        error is MissingStorageObjectException ->
-            "Un file manca nel cloud. Il testo è salvo sul telefono."
-        raw.contains("Object not found", true) || raw.contains("NoSuchKey", true) ->
-            "Un file manca nel cloud. Il testo è salvo sul telefono."
-        raw.contains("Accedi prima", true) -> "Accedi con Google per salvare i progetti."
         raw.contains("UnknownHost", true) || raw.contains("Unable to resolve host", true) ||
             raw.contains("ConnectException", true) || raw.contains("Failed to connect", true) ->
             "Nessuna connessione: riprova quando internet torna."
         raw.contains("timeout", true) || raw.contains("timed out", true) ->
-            "Ci ha messo troppo: riprova tra poco."
-        raw.contains("HTTP 401", true) || raw.contains("HTTP 403", true) ->
-            "Accedi di nuovo con Google."
-        raw.contains("HTTP 413", true) || raw.contains("Payload too large", true) ->
-            "Un file è troppo grande per il cloud gratuito."
-        raw.contains("HTTP 507", true) || raw.contains("quota", true) ||
-            raw.contains("storage limit", true) -> "Spazio cloud pieno."
-        raw.contains("Caricamento cloud non confermato", true) ->
-            "Non è ancora salvato nel cloud: riprova tra poco."
+            "Ci ha messo troppo: riprovo da solo tra poco."
         // A few messages are already written for Alessandro: keep them.
         raw.startsWith("Questo progetto") || raw.startsWith("Salvataggi REC") -> raw
-        else -> "Riprova tra poco: sul telefono è tutto salvo."
+        else -> when (classifySyncError(error)) {
+            SyncErrorKind.NOT_FOUND ->
+                if (raw.contains("bucket", true)) "Lo spazio cloud dei progetti non è pronto."
+                else "Un file manca nel cloud. Il testo è salvo sul telefono."
+            SyncErrorKind.AUTH -> "Accedi di nuovo con Google."
+            SyncErrorKind.TOO_LARGE -> "Un file è troppo grande per il cloud gratuito."
+            SyncErrorKind.QUOTA -> "Spazio cloud pieno."
+            SyncErrorKind.DUPLICATE -> "Era già nel cloud: controllo e riprovo da solo."
+            SyncErrorKind.MIME -> "Il cloud non accetta questo tipo di file: riprovo in un altro modo."
+            SyncErrorKind.PERMISSION ->
+                "Il cloud non dà il permesso di salvare questo progetto."
+            SyncErrorKind.VALIDATION ->
+                "Il cloud ha rifiutato il salvataggio di questo progetto: riprovo da solo."
+            SyncErrorKind.LOCAL_FILE ->
+                "Un file del progetto non si legge sul telefono."
+            SyncErrorKind.TRANSIENT ->
+                if (raw.contains("HTTP 429", true)) "Troppe richieste al cloud: riprovo da solo tra poco."
+                else "Il cloud è momentaneamente non disponibile: riprovo da solo tra poco."
+            SyncErrorKind.UNKNOWN -> "Riprova tra poco: sul telefono è tutto salvo."
+        }
     }
+}
+
+/**
+ * Headline + detail lines with their own colours. A partial sync (some
+ * projects saved, one waiting) is green + amber, never all red: the 0.37
+ * home coloured every "Fatto: ..." red because it only knew the old
+ * "Sincronizzazione completata" prefix.
+ */
+fun syncResultLines(
+    uploaded: Int,
+    downloaded: Int,
+    conflicts: Int,
+    tombstones: Int,
+    infoMessages: Collection<String>,
+    warningMessages: Collection<String>,
+): List<SyncMessageLine> {
+    val headline = buildString {
+        if (uploaded == 0 && downloaded == 0 && tombstones == 0 && warningMessages.isEmpty()) {
+            append("Fatto: tutto già aggiornato.")
+        } else {
+            append("Fatto: $uploaded ${if (uploaded == 1) "salvato" else "salvati"} nel cloud, ")
+            append("$downloaded ${if (downloaded == 1) "aggiornato" else "aggiornati"}.")
+        }
+        if (conflicts > 0) append(" Copia di sicurezza conservata: niente è stato perso.")
+        if (tombstones > 0) append(" $tombstones ${if (tombstones == 1) "eliminazione salvata" else "eliminazioni salvate"}.")
+        if (warningMessages.isNotEmpty()) append(" Riprovo da solo tra poco.")
+    }
+    val headlineSeverity = when {
+        warningMessages.isEmpty() -> SyncSeverity.SUCCESS
+        uploaded > 0 || downloaded > 0 || conflicts > 0 || tombstones > 0 -> SyncSeverity.SUCCESS
+        else -> SyncSeverity.WARNING
+    }
+    return listOf(SyncMessageLine(headline, headlineSeverity)) +
+        infoMessages.map { SyncMessageLine(it, SyncSeverity.SUCCESS) } +
+        warningMessages.map { SyncMessageLine(it, SyncSeverity.WARNING) }
+}
+
+fun syncLinesSeverity(lines: List<SyncMessageLine>): SyncSeverity = when {
+    lines.any { it.severity == SyncSeverity.ERROR } -> SyncSeverity.ERROR
+    lines.any { it.severity == SyncSeverity.WARNING } -> SyncSeverity.WARNING
+    lines.any { it.severity == SyncSeverity.SUCCESS } -> SyncSeverity.SUCCESS
+    else -> SyncSeverity.INFO
 }
 
 /** Must match the server hash input: trimmed title, blank becomes the server default. */
@@ -61,6 +185,34 @@ internal fun normalizedSyncTitle(title: String): String = title.trim().ifBlank {
  */
 internal fun pairedStoragePointer(path: String?, hash: String?): Pair<String?, String?> =
     if (!path.isNullOrBlank() && !hash.isNullOrBlank()) path to hash else null to null
+
+/**
+ * The commit RPC also rejects a pointer outside
+ * `<user>/<project>/shared/` (beat) or `<user>/<project>/<app>/` (snapshot).
+ * A legacy/foreign head pointer echoed back therefore poisoned every later
+ * commit with an HTTP 400 the user only saw as "Riprova tra poco". Sending
+ * no pointer keeps the current head lane instead of erroring forever.
+ */
+internal fun sanitizedStoragePointer(
+    path: String?,
+    hash: String?,
+    expectedPrefix: String,
+): Pair<String?, String?> {
+    val (pairedPath, pairedHash) = pairedStoragePointer(path, hash)
+    return if (pairedPath != null && pairedPath.startsWith(expectedPrefix)) {
+        pairedPath to pairedHash
+    } else {
+        null to null
+    }
+}
+
+/** Bucket MIME restrictions must not block a project forever: same bytes, other label. */
+internal fun storageMimeFallbacks(mime: String): List<String> =
+    listOf(mime, "application/octet-stream", "application/zip").distinct()
+
+/** Our object names embed the content SHA-256, so an existing object is the same bytes. */
+internal fun isContentAddressedPath(path: String, sha256: String): Boolean =
+    sha256.isNotBlank() && path.contains(sha256)
 
 /**
  * A cloud placeholder with no shared text and no usable beat is not a real
@@ -373,19 +525,30 @@ class SupabaseProjectSync(
     private val MAX_CHUNKS = 128
     private val MAX_PROJECT_ASSET_BYTES = 1024L * 1024L * 1024L
 
-    data class Result(val uploaded: Int, val downloaded: Int, val conflicts: Int, val tombstones: Int, val message: String, val warnings: Int = 0)
+    data class Result(
+        val uploaded: Int, val downloaded: Int, val conflicts: Int, val tombstones: Int,
+        val message: String, val warnings: Int = 0,
+        val lines: List<SyncMessageLine> = emptyList(),
+        val severity: SyncSeverity = SyncSeverity.SUCCESS,
+    )
 
-    @Synchronized
-    fun syncNow(): Result {
+    /**
+     * One sync at a time per process, whichever instance asks: the UI and
+     * the background worker each build their own SupabaseProjectSync, and
+     * two overlapping runs deleted each other's staging snapshots and raced
+     * the same content-addressed uploads/commits.
+     */
+    fun syncNow(): Result = synchronized(processSyncLock) { syncNowLocked() }
+
+    private fun syncNowLocked(): Result {
         storageExistsCache.clear()
         val session = auth.validSession() ?: throw IllegalStateException("Accedi prima di sincronizzare.")
         val token = session.accessToken
-        val remoteBefore = fetchProjects(token).associateBy { it.id }
+        var remoteBefore = fetchProjects(token).associateBy { it.id }
         val local = port.listForSync(session.userId)
         var uploaded = 0
         var conflicts = 0
         var tombstonesSent = 0
-        var warnings = 0
         val warningMessages = linkedSetOf<String>()
         val infoMessages = linkedSetOf<String>()
         // Projects whose local changes failed to upload: the download phase
@@ -394,6 +557,7 @@ class SupabaseProjectSync(
 
         // Tombstones are durable until the server confirms the version. A tombstone is never silently resurrected.
         for (tombstone in port.tombstones(session.userId)) {
+          try {
             val remote = remoteBefore[tombstone.syncId]
             val saved = state.entry(session.userId, tombstone.syncId)
             if (remote == null || !remote.deleted) {
@@ -413,9 +577,25 @@ class SupabaseProjectSync(
                 if (result.second) conflicts++
             }
             port.acknowledgeTombstone(session.userId, tombstone.syncId)
+          } catch (e: Exception) {
+            // One failed deletion must not block every upload/download, and
+            // the download phase must not resurrect the deleted project:
+            // keep it out of this run and let the next sync retry it.
+            if (isFatalSyncError(e)) throw e
+            failedIds += tombstone.syncId
+            warningMessages += "Un'eliminazione non è ancora salvata nel cloud. ${friendlySyncError(e)}"
+          }
         }
 
+        // Projects whose conflict branch was archived in THIS run and whose
+        // local version must still be promoted by the main commit below.
+        // A project retry recomputes lane state from the held hashes, which
+        // would otherwise silently demote that promotion to "held forever".
+        val promoteAfterConflictIds = mutableSetOf<String>()
         for (item in local) {
+          var attempt = 0
+          var countedUpload = false
+          attemptLoop@ while (true) {
           try {
             val remote = remoteBefore[item.syncId]
             val last = state.entry(session.userId, item.syncId)
@@ -436,7 +616,7 @@ class SupabaseProjectSync(
                 port.deleteRemote(session.userId, item.syncId)
                 state.set(session.userId, item.syncId, remote.revision, remote.sharedHash, remoteSnapshotHash)
                 conflicts++
-                continue
+                break@attemptLoop
             }
 
             // The database can point at a beat/snapshot object that is no
@@ -473,7 +653,6 @@ class SupabaseProjectSync(
                     infoMessages += "Beat di \u201C${item.title}\u201D rimesso nel cloud."
                 } catch (e: Exception) {
                     if (isFatalSyncError(e)) throw e
-                    warnings++
                     warningMessages += "Beat di \u201C${item.title}\u201D è sul telefono, ma non è ancora tornato nel cloud. ${friendlySyncError(e)}"
                 }
             }
@@ -506,7 +685,6 @@ class SupabaseProjectSync(
                     else "Dati di \u201C${item.title}\u201D rimessi nel cloud."
                 } catch (e: Exception) {
                     if (isFatalSyncError(e)) throw e
-                    warnings++
                     warningMessages += "Dati di \u201C${item.title}\u201D sono sul telefono, ma non sono ancora tornati nel cloud. ${friendlySyncError(e)}"
                 }
             }
@@ -514,13 +692,17 @@ class SupabaseProjectSync(
             if (remote != null && remote.sharedHash == localSharedHash &&
                 remoteSnapshotHash == localSnapshotHash) {
                 state.set(session.userId, item.syncId, headRevision, localSharedHash, remoteSnapshotHash)
-                continue
+                // A retry that finds the project already in the cloud means
+                // the first attempt did save it (lost response/state write).
+                if (attempt > 0 && !countedUpload) { uploaded++; countedUpload = true }
+                break@attemptLoop
             }
 
             // Compare each lane independently against the last acknowledged base.
             // With no baseline, an existing cloud head is authoritative; only a missing app snapshot may be seeded.
             // A conflict branch already archived before a crash is not a new edit to upload again.
-            val heldShared = last.heldSharedHash?.takeIf { it == localSharedHash }
+            val heldShared = if (attempt > 0 && item.syncId in promoteAfterConflictIds) null
+                else last.heldSharedHash?.takeIf { it == localSharedHash }
             val heldSnapshot = last.heldSnapshotHash?.takeIf { it == localSnapshotHash }
             val localCommonChanged = if (hasBase) heldShared == null && localSharedHash != last.sharedHash else remote == null
             val remoteCommonChanged = hasBase && remote != null && remote.sharedHash != last.sharedHash
@@ -554,6 +736,7 @@ class SupabaseProjectSync(
 
             var revisionAfterConflictArchive = headRevision
             if (preserveCommonConflict || preserveSnapshotConflict) {
+                if (preserveCommonConflict) promoteAfterConflictIds += item.syncId
                 // Preserve both locally and as an immutable cloud version. The conflict-only RPC
                 // never changes the canonical head; a losing offline version is still recoverable.
                 port.preserveConflict(session.userId, item, remote?.revision ?: 0L)
@@ -622,7 +805,7 @@ class SupabaseProjectSync(
                         heldSnapshotHash = last.heldSnapshotHash?.takeIf { it == localSnapshotHash },
                     )
                 }
-                continue
+                break@attemptLoop
             }
 
             // When only a REC lane changed, preserve the current cloud shared fields and beat pointer.
@@ -689,15 +872,27 @@ class SupabaseProjectSync(
                 heldSharedHash = last.heldSharedHash?.takeIf { it == localSharedHash } ,
                 heldSnapshotHash = last.heldSnapshotHash?.takeIf { it == localSnapshotHash },
             )
-            uploaded++
+            uploaded++; countedUpload = true
             if (result.second) conflicts++
+            break@attemptLoop
           } catch (e: Exception) {
             // One broken project must not block every other project forever.
             // Auth/network failures still abort: retrying per project is pointless.
             if (isFatalSyncError(e)) throw e
-            warnings++
+            attempt++
+            if (attempt < syncProjectMaxAttempts(e)) {
+                // Automatic per-project retry: storage objects already in
+                // the cloud are skipped and commits are idempotent, so a
+                // second pass is cheap and fixes races/duplicates. Refresh
+                // the cloud head first: the failed attempt may have moved it.
+                Thread.sleep(1_000L * attempt)
+                runCatching { remoteBefore = fetchProjects(token).associateBy { it.id } }
+                continue@attemptLoop
+            }
             failedIds += item.syncId
             warningMessages += "\u201C${item.title}\u201D non è ancora salvato nel cloud. Sul telefono è salvo. ${friendlySyncError(e)}"
+            break@attemptLoop
+          }
           }
         }
 
@@ -707,6 +902,8 @@ class SupabaseProjectSync(
         for (remote in remoteAfter) {
             // Never overwrite a project whose local changes failed to upload.
             if (remote.id in failedIds) continue
+          var downloadAttempt = 0
+          downloadLoop@ while (true) {
           try {
             val existing = port.findBySyncId(session.userId, remote.id)
             if (remote.deleted) {
@@ -717,7 +914,7 @@ class SupabaseProjectSync(
                 }
                 state.set(session.userId, remote.id, remote.revision, remote.sharedHash,
                     if (appType == APP_REC) remote.recSnapshotSha256 else remote.startSnapshotSha256)
-                continue
+                break@downloadLoop
             }
 
             val prior = state.entry(session.userId, remote.id)
@@ -838,11 +1035,9 @@ class SupabaseProjectSync(
                         infoMessages += "Beat di “${remote.title}” rimesso nel cloud."
                     }.onFailure {
                         if (isFatalSyncError(it)) throw it
-                        warnings++
                         warningMessages += "Beat di “${remote.title}” è sul telefono, ma non è ancora tornato nel cloud. ${friendlySyncError(it)}"
                     }
                 } else {
-                    warnings++
                     warningMessages += "Il beat di “${remote.title}” manca nel cloud e non è su questo telefono. Apri l'altra app Zeno e sincronizza da lì: il testo è salvo."
                 }
             }
@@ -878,11 +1073,9 @@ class SupabaseProjectSync(
                         else "Dati di “${remote.title}” rimessi nel cloud."
                     }.onFailure {
                         if (isFatalSyncError(it)) throw it
-                        warnings++
                         warningMessages += "Dati di “${remote.title}” sono sul telefono, ma non sono ancora tornati nel cloud. ${friendlySyncError(it)}"
                     }
                 } else {
-                    warnings++
                     warningMessages += if (appType == APP_REC)
                         "Le voci di “${remote.title}” mancano nel cloud e non sono su questo telefono: il testo è salvo."
                     else "I dati di “${remote.title}” mancano nel cloud e non sono su questo telefono: il testo è salvo."
@@ -907,35 +1100,43 @@ class SupabaseProjectSync(
                     effectiveSnapshotHash = effectiveSnapshotHash,
                 ),
             )
+            break@downloadLoop
           } catch (e: Exception) {
             if (isFatalSyncError(e)) throw e
-            warnings++
+            downloadAttempt++
+            if (downloadAttempt < syncProjectMaxAttempts(e)) {
+                Thread.sleep(1_000L * downloadAttempt)
+                continue@downloadLoop
+            }
             warningMessages += "\u201C${remote.title}\u201D non è ancora aggiornato. Sul telefono è salvo. ${friendlySyncError(e)}"
+            break@downloadLoop
+          }
           }
         }
 
         // Snapshot ZIPs are per-sync staging copies of the voice lanes: never
         // leave one behind per project per sync in the cache directory.
         local.forEach { runCatching { it.snapshotFile.delete() } }
-        val conflictCount = conflicts
-        val baseMessage = buildString {
-            append("Fatto: $uploaded salvati nel cloud, $downloaded aggiornati.")
-            if (conflictCount > 0) append(" Copia di sicurezza conservata: niente è stato perso.")
-            if (tombstonesSent > 0) append(" $tombstonesSent eliminazioni salvate.")
-        }
-        val details = (infoMessages + warningMessages).joinToString(" ")
+        val lines = syncResultLines(
+            uploaded, downloaded, conflicts, tombstonesSent, infoMessages, warningMessages,
+        )
         return Result(
-            uploaded, downloaded, conflictCount, tombstonesSent,
-            if (details.isEmpty()) baseMessage else "$baseMessage $details",
-            warnings,
+            uploaded, downloaded, conflicts, tombstonesSent,
+            lines.joinToString(" ") { it.text },
+            // Unique warning lines: a retried repair must not inflate the count.
+            warningMessages.size,
+            lines,
+            syncLinesSeverity(lines),
         )
     }
 
     private fun isFatalSyncError(e: Throwable): Boolean {
         val raw = e.message.orEmpty()
-        return raw.contains("HTTP 401") || raw.contains("HTTP 403") ||
+        // PERMISSION (RLS body inside an HTTP 400) is per-project, not fatal:
+        // other projects can still sync and the retry may skip the object.
+        return classifySyncError(e) == SyncErrorKind.AUTH ||
             raw.contains("UnknownHost", true) || raw.contains("Unable to resolve host", true) ||
-            raw.contains("Accedi prima", true) || raw.contains("Accedi di nuovo con Google", true) ||
+            raw.contains("Accedi di nuovo con Google", true) ||
             raw.contains("Nessuna connessione", true)
     }
 
@@ -981,17 +1182,47 @@ class SupabaseProjectSync(
         deleted = optBoolean("is_deleted", false), updatedAt = optString("updated_at", ""),
     )
 
+    /**
+     * Commit with automatic retry. Transient/duplicate-key failures are
+     * retried inside request() (the deterministic operation_id makes the
+     * RPC idempotent). A validation rejection is retried once with no
+     * storage pointers: the server keeps the current head lanes, so a
+     * poisoned legacy pointer can never block the project forever.
+     */
     private fun commit(
+
         token: String, userId: String, projectId: String, baseRevision: Long, operationId: String,
         sourceApp: String, title: String, text: String, beatName: String,
         beatPath: String?, beatHash: String?, snapshotPath: String?, snapshotHash: String?,
         sharedHash: String, updateShared: Boolean, updateBeat: Boolean, clearBeat: Boolean,
         conflictOnly: Boolean, deleted: Boolean,
     ): Triple<Long, Boolean, String?> {
-        // Never send an unpaired pointer: the RPC rejects it and the whole
-        // project would stay unsyncable. No pointer = keep the head lane.
-        val (pairedBeatPath, pairedBeatHash) = pairedStoragePointer(beatPath, beatHash)
-        val (pairedSnapshotPath, pairedSnapshotHash) = pairedStoragePointer(snapshotPath, snapshotHash)
+        return try {
+            commitOnce(token, userId, projectId, baseRevision, operationId, sourceApp, title, text, beatName, beatPath, beatHash, snapshotPath, snapshotHash, sharedHash, updateShared, updateBeat, clearBeat, conflictOnly, deleted)
+        } catch (e: Exception) {
+            if (classifySyncError(e) != SyncErrorKind.VALIDATION ||
+                (beatPath == null && snapshotPath == null)) throw e
+            commitOnce(token, userId, projectId, baseRevision, operationId, sourceApp, title, text, beatName, null, null, null, null, sharedHash, updateShared, updateBeat, clearBeat, conflictOnly, deleted)
+        }
+    }
+
+    private fun commitOnce(
+        token: String, userId: String, projectId: String, baseRevision: Long, operationId: String,
+        sourceApp: String, title: String, text: String, beatName: String,
+        beatPath: String?, beatHash: String?, snapshotPath: String?, snapshotHash: String?,
+        sharedHash: String, updateShared: Boolean, updateBeat: Boolean, clearBeat: Boolean,
+        conflictOnly: Boolean, deleted: Boolean,
+    ): Triple<Long, Boolean, String?> {
+        // Never send an unpaired or out-of-prefix pointer: the RPC rejects
+        // it (HTTP 400) and the whole project would stay unsyncable forever,
+        // because the same legacy head pointer is echoed on every retry.
+        // No pointer = keep the current head lane instead of erroring.
+        val (pairedBeatPath, pairedBeatHash) = sanitizedStoragePointer(
+            beatPath, beatHash, "$userId/$projectId/shared/",
+        )
+        val (pairedSnapshotPath, pairedSnapshotHash) = sanitizedStoragePointer(
+            snapshotPath, snapshotHash, "$userId/$projectId/$sourceApp/",
+        )
         val body = JSONObject()
             .put("p_project_id", projectId).put("p_base_revision", baseRevision)
             .put("p_operation_id", operationId).put("p_device_id", deviceId())
@@ -1022,7 +1253,7 @@ class SupabaseProjectSync(
         require(file.length() <= MAX_PROJECT_ASSET_BYTES) { "File troppo grande per la quota di sincronizzazione supportata." }
         val fullHash = sha256(file)
         if (file.length() <= CHUNK_BYTES) {
-            uploadSingleObject(token, bucket, path, file, mime)
+            uploadSingleObject(token, bucket, path, file, mime, fullHash)
             return path
         }
 
@@ -1049,7 +1280,7 @@ class SupabaseProjectSync(
                 val chunkHash = sha256(chunk)
                 val chunkPath = "$chunkDir/$chunkHash.part"
                 try {
-                    uploadSingleObject(token, bucket, chunkPath, chunk, "application/octet-stream")
+                    uploadSingleObject(token, bucket, chunkPath, chunk, "application/octet-stream", chunkHash)
                 } finally { chunk.delete() }
                 chunks.put(JSONObject().put("path", chunkPath).put("size_bytes", written).put("sha256", chunkHash))
                 index++
@@ -1065,7 +1296,7 @@ class SupabaseProjectSync(
         manifestFile.writeText(manifest.toString(), Charsets.UTF_8)
         val manifestPath = path.substringBeforeLast('.') + ".manifest.json"
         try {
-            uploadSingleObject(token, bucket, manifestPath, manifestFile, "application/json")
+            uploadSingleObject(token, bucket, manifestPath, manifestFile, "application/json", fullHash)
         } finally { manifestFile.delete() }
         return manifestPath
     }
@@ -1073,8 +1304,15 @@ class SupabaseProjectSync(
     private val storageExistsCache = mutableMapOf<String, Boolean>()
 
     private fun storageObjectExists(token: String, bucket: String, path: String): Boolean {
+        // Unknown answer = assume present: never report a beat as missing
+        // (and never re-upload over it) on a transient info-endpoint error.
+        return storageObjectExistsOrNull(token, bucket, path) ?: true
+    }
+
+    /** Definitive existence only: true/false, or null when Storage did not answer clearly. */
+    private fun storageObjectExistsOrNull(token: String, bucket: String, path: String): Boolean? {
         storageExistsCache[path]?.let { return it }
-        val result = storageObjectExistsUncached(token, bucket, path) ?: return true
+        val result = storageObjectExistsUncached(token, bucket, path) ?: return null
         storageExistsCache[path] = result
         return result
     }
@@ -1103,24 +1341,57 @@ class SupabaseProjectSync(
         } finally { conn.disconnect() }
     }
 
-    private fun uploadSingleObject(token: String, bucket: String, path: String, file: File, mime: String) {
+    private fun uploadSingleObject(
+        token: String, bucket: String, path: String, file: File, mime: String,
+        expectedSha256: String? = null,
+    ) {
+        // Content-addressed name: if the object is already there it holds
+        // the same bytes. Re-uploading it anyway was the fragile step:
+        // upsert-over-existing can be rejected (409 Duplicate, or an RLS
+        // update denial when only the insert policy is live) even though
+        // the file is safely in the cloud. The conflict-archive upload and
+        // the main upload of the same project hit this in a single sync.
+        if (expectedSha256 != null && isContentAddressedPath(path, expectedSha256) &&
+            storageObjectExistsOrNull(token, bucket, path) == true) {
+            return
+        }
         storageExistsCache.remove(path)
-        uploadSingleObjectOnce(token, bucket, path, file, mime)
+        val mimeOptions = storageMimeFallbacks(mime)
+        for ((index, mimeOption) in mimeOptions.withIndex()) {
+            try {
+                uploadSingleObjectOnce(token, bucket, path, file, mimeOption)
+                break
+            } catch (e: Exception) {
+                when (classifySyncError(e)) {
+                    // Bucket MIME restriction: same bytes under another label.
+                    SyncErrorKind.MIME -> if (index == mimeOptions.lastIndex) throw e
+                    // Already there (409) or update denied by RLS while the
+                    // object exists: the bytes are in the cloud, proceed.
+                    SyncErrorKind.DUPLICATE, SyncErrorKind.PERMISSION -> {
+                        storageExistsCache.remove(path)
+                        if (storageObjectExistsOrNull(token, bucket, path) == true) {
+                            storageExistsCache[path] = true
+                            return
+                        }
+                        throw e
+                    }
+                    else -> throw e
+                }
+            }
+        }
         // Never let a database commit point at an object Storage did not retain.
+        storageExistsCache.remove(path)
         if (!storageObjectExists(token, bucket, path)) {
             uploadSingleObjectOnce(token, bucket, path, file, mime)
+            storageExistsCache.remove(path)
             check(storageObjectExists(token, bucket, path)) {
                 "Caricamento cloud non confermato. Il progetto sul telefono è conservato: riprova."
             }
         }
     }
 
-    private fun isRetryable(error: Throwable): Boolean {
-        val raw = error.message.orEmpty()
-        return error is java.io.IOException ||
-            raw.contains("HTTP 408") || raw.contains("HTTP 429") ||
-            Regex("HTTP 5\\d\\d").containsMatchIn(raw)
-    }
+    private fun isRetryable(error: Throwable): Boolean =
+        classifySyncError(error) == SyncErrorKind.TRANSIENT
 
     private fun uploadSingleObjectOnce(token: String, bucket: String, path: String, file: File, mime: String) {
         var lastError: Exception? = null
@@ -1260,15 +1531,20 @@ class SupabaseProjectSync(
 
     private fun request(path: String, method: String, token: String, body: JSONObject? = null): ByteArray {
         // Safe to retry: GETs are reads and the commit RPC is idempotent
-        // through its deterministic operation_id.
+        // through its deterministic operation_id. A duplicate-key/unique
+        // violation from a concurrent commit of the same project is also
+        // retried: the re-run either finds the operation already recorded
+        // or commits cleanly on the new head.
         var lastError: Exception? = null
-        for (attempt in 0..2) {
+        for (attempt in 0..3) {
             try {
                 return requestAttempt(path, method, token, body)
             } catch (e: Exception) {
                 lastError = e
-                if (!isRetryable(e) || attempt == 2) throw e
-                Thread.sleep(1_000L * (attempt + 1))
+                val kind = classifySyncError(e)
+                if ((kind != SyncErrorKind.TRANSIENT && kind != SyncErrorKind.DUPLICATE) ||
+                    attempt == 3) throw e
+                Thread.sleep(800L * (attempt + 1))
             }
         }
         throw lastError ?: IllegalStateException("Supabase HTTP 500")
@@ -1300,6 +1576,7 @@ class SupabaseProjectSync(
     }
 
     companion object {
+        private val processSyncLock = Any()
         fun sha256(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")
             FileInputStream(file).use { input -> val buffer = ByteArray(64 * 1024); while (true) { val n=input.read(buffer); if(n<0)break; digest.update(buffer,0,n) } }

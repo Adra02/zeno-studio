@@ -55,6 +55,9 @@ import kotlinx.coroutines.withContext
 import kotlin.math.max
 import zeno.cloud.AccountSyncDialog
 import zeno.cloud.GoogleAccountGate
+import zeno.cloud.SyncMessageLine
+import zeno.cloud.SyncMessageLines
+import zeno.cloud.syncErrorLine
 import zeno.cloud.SupabaseAuth
 import zeno.cloud.SupabaseProjectSync
 import zeno.cloud.SyncIdentityStore
@@ -210,8 +213,13 @@ fun StudioApp(
 ) {
     val context = LocalContext.current
     val cloudSync = remember { SupabaseProjectSync(context, accountAuth, RecProjectSyncPort(context, store), "rec") }
-    GoogleAccountGate(accountAuth, cloudSync, "Zeno REC", authRevision) { _, onLoggedOut, syncMessage ->
-        StudioAuthenticatedApp(store, importRequest, accountAuth, authRevision, cloudSync, onLoggedOut, syncMessage)
+    GoogleAccountGate(
+        accountAuth, cloudSync, "Zeno REC", authRevision,
+        onSyncWarnings = {
+            SyncScheduling.now(context, RecSyncWorker::class.java, "zeno-rec-sync-now", 120)
+        },
+    ) { _, onLoggedOut, syncLines ->
+        StudioAuthenticatedApp(store, importRequest, accountAuth, authRevision, cloudSync, onLoggedOut, syncLines)
     }
 }
 
@@ -223,7 +231,7 @@ private fun StudioAuthenticatedApp(
     authRevision: Int,
     cloudSync: SupabaseProjectSync,
     onLoggedOut: () -> Unit,
-    syncMessage: String,
+    initialSyncLines: List<SyncMessageLine>,
 ) {
     val context = LocalContext.current
     var showAccount by remember { mutableStateOf(false) }
@@ -233,7 +241,8 @@ private fun StudioAuthenticatedApp(
     val appScope = rememberCoroutineScope()
     var projects by remember { mutableStateOf<List<StudioProject>>(emptyList()) }
     var openProject by remember { mutableStateOf<StudioProject?>(null) }
-    var message by remember { mutableStateOf(syncMessage) }
+    var message by remember { mutableStateOf("") }
+    var syncLines by remember { mutableStateOf(initialSyncLines) }
     var creating by remember { mutableStateOf(false) }
     // Ogni apertura/import ricarica l'editor da zero: reimportare lo
     // stesso progetto da ZENO aggiorna testo e beat a schermo, mai
@@ -296,6 +305,9 @@ private fun StudioAuthenticatedApp(
     // edits inside the editor queue a debounced background sync.
     var syncRunning by remember { mutableStateOf(false) }
     var lastHomeSyncAt by remember { mutableStateOf(System.currentTimeMillis()) }
+    fun queueSync(delaySeconds: Long = 5) {
+        SyncScheduling.now(context, RecSyncWorker::class.java, "zeno-rec-sync-now", delaySeconds)
+    }
     fun syncHomeNow() {
         if (syncRunning || openProject != null) return
         if (accountAuth.currentSession() == null) return
@@ -304,13 +316,17 @@ private fun StudioAuthenticatedApp(
         appScope.launch {
             val result = runCatching { withContext(Dispatchers.IO) { cloudSync.syncNow() } }
             syncRunning = false
-            result.onSuccess { message = it.message }
-                .onFailure { message = zeno.cloud.friendlySyncError(it) }
+            result.onSuccess {
+                syncLines = it.lines
+                // Automatic background retry: a partial sync must not wait
+                // for the next manual open to finish saving.
+                if (it.warnings > 0) queueSync(120)
+            }.onFailure {
+                syncLines = syncErrorLine(it)
+                queueSync(120)
+            }
             refresh()
         }
-    }
-    fun queueSync(delaySeconds: Long = 5) {
-        SyncScheduling.now(context, RecSyncWorker::class.java, "zeno-rec-sync-now", delaySeconds)
     }
     // Returning to the app (e.g. after editing in Zeno Start) pulls changes.
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
@@ -472,12 +488,12 @@ private fun StudioAuthenticatedApp(
                 Text(if (accountAuth.currentSession() == null) "Account · Sync" else "Account · connesso", color = Blue)
             }
         }
-        if (showAccount) AccountSyncDialog(accountAuth, cloudSync, onDismiss = { showAccount = false; refresh() }, refreshKey = authRevision, onLoggedOut = { showAccount = false; engine.stopAll(); openProject = null; projects = emptyList(); onLoggedOut() })
+        if (showAccount) AccountSyncDialog(accountAuth, cloudSync, onDismiss = { showAccount = false; refresh() }, refreshKey = authRevision, onLoggedOut = { showAccount = false; engine.stopAll(); openProject = null; projects = emptyList(); onLoggedOut() }, onSyncWarnings = { queueSync(120) })
     }
     Box(Modifier.weight(1f)) {
     if (current == null) {
         HomeScreen(
-            projects = projects, message = message,
+            projects = projects, message = message, syncLines = syncLines,
             versionName = runCatching { updater.currentVersion().first }
                 .getOrDefault(""),
             onNew = {
@@ -569,10 +585,18 @@ private fun StudioAuthenticatedApp(
         )
     } else {
         Column(Modifier.fillMaxSize()) {
+            SyncMessageLines(
+                syncLines,
+                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
             if (message.isNotBlank()) {
                 // Anche dentro l'editor: un import fallito da ZENO si vede.
                 Text(message,
-                    color = if (message.startsWith("Importo")) Grey else Red,
+                    color = when {
+                        message.startsWith("Importo") -> Grey
+                        message.contains("✓") -> Color(0xFF4ADE80)
+                        else -> Red
+                    },
                     fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             }
@@ -594,6 +618,7 @@ private fun StudioAuthenticatedApp(
 @Composable
 fun HomeScreen(
     projects: List<StudioProject>, message: String,
+    syncLines: List<SyncMessageLine> = emptyList(),
     versionName: String = "",
     onNew: () -> Unit, onChooseFromZeno: () -> Unit,
     onRestoreBackup: (Uri) -> Unit = {},
@@ -659,11 +684,15 @@ fun HomeScreen(
                 "con testo e beat automatici.",
             color = Grey, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp),
         )
+        // Sync outcome: green success / amber warning / red error, line by
+        // line. The old single-Text heuristic coloured "Fatto: ..." red.
+        SyncMessageLines(syncLines, Modifier.padding(top = 10.dp))
         if (message.isNotBlank()) {
             Text(message, color = when {
                     message.startsWith("Importo") || message.startsWith("Controllo") -> Grey
-                    message.contains("✓") || message.startsWith("Sincronizzazione completata") ||
-                        message.startsWith("Sei già aggiornato") -> Color(0xFF7BD88A)
+                    message.contains("✓") || message.startsWith("Fatto") ||
+                        message.startsWith("Sei già aggiornato") -> Color(0xFF4ADE80)
+                    message.startsWith("Riprova") -> Color(0xFFFBBF24)
                     else -> Red
                 },
                 modifier = Modifier.padding(top = 10.dp))
