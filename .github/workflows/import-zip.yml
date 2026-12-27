@@ -1,0 +1,36 @@
+name: Import ZIP temporaneo
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Importa rec da ZIP combinato
+        run: |
+          set -euo pipefail
+          ZIP="Zeno-REC-0.37.0-Start-3.1.31-sync-fix-sorgente.zip"
+          test -f "$ZIP"
+          rm -rf /tmp/import && mkdir -p /tmp/import
+          unzip -q "$ZIP" -d /tmp/import
+          find /tmp/import -maxdepth 3 -type d | sort
+          SRC="/tmp/import/Zeno-Mobile-Google-Sync/rec"
+          test -d "$SRC"
+          echo "=== File .github in sorgente ==="
+          find "$SRC/.github" -type f | sort || true
+          echo "=== Diff android.yml sorgente vs repo ==="
+          diff -u .github/workflows/android.yml "$SRC/.github/workflows/android.yml" || true
+          echo "=== Versione sorgente ==="
+          grep -nE 'versionCode|versionName' "$SRC/app/build.gradle.kts" || grep -rnE 'versionCode|versionName' "$SRC/app" --include='*.kts' --include='*.gradle'
+          if find "$SRC" -name local.properties | grep -q .; then echo "ERRORE: local.properties presente"; find "$SRC" -name local.properties; exit 1; fi
+          rsync -a --delete --exclude='.git/' --exclude='.github/' --exclude="$ZIP" "$SRC"/ ./
+          rm -f "$ZIP"
+          git status --short
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "Nessuna modifica"; exit 0; fi
+          git commit -m "Importa Zeno REC 0.37.0 (versionCode 37) da ZIP combinato"
+          git push
