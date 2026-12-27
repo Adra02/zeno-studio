@@ -107,6 +107,7 @@ private val Lime = Color(0xFFB7F04A)
 fun EditorScreen(
     store: ProjectStore, engine: AudioEngine, project: StudioProject,
     appScope: CoroutineScope, onBack: () -> Unit,
+    onProjectChanged: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var title by remember(project.id) { mutableStateOf(project.title) }
@@ -475,6 +476,7 @@ fun EditorScreen(
                             "la voce di prima è intatta. Controlla permesso " +
                             "e che le cuffie non rubino il microfono"
                     } else if (takeSaved) {
+                        onProjectChanged()
                         message = engine.lastError.ifBlank {
                             "Take salvato ✓ Muovi la timeline e continua da dove vuoi"
                         }
@@ -549,7 +551,7 @@ fun EditorScreen(
                     beatBpm = 0; beatKey = ""
                     engine.mix.beatBpm = 0; engine.mix.beatKey = ""
                     message = "Beat pronto ✓ Calcolo BPM e tonalità…"
-                    autosave(); analyzeBeat(force = true)
+                    autosave(); onProjectChanged(); analyzeBeat(force = true)
                 }
             }.onFailure {
                 if (alive) message = "Beat non importato: ${it.message}"
@@ -570,7 +572,7 @@ fun EditorScreen(
                         if (title == "Nuova traccia" || title == "Importato") {
                             title = Logic.deriveTitle(it) ?: title
                         }
-                        autosave(); message = ""
+                        autosave(); onProjectChanged(); message = ""
                     }
                 }
                 .onFailure {
@@ -1024,6 +1026,7 @@ fun EditorScreen(
                     dataTick++; tick = System.currentTimeMillis()
                 }
                 busy = ""
+                if (failure == null) onProjectChanged()
                 message = when {
                     failure != null -> "Pezzo non modificato: $failure"
                     duplicateShiftMs != null -> "Pezzo duplicato ✓"
@@ -1088,7 +1091,7 @@ fun EditorScreen(
                         engine.mix.selectedLayer = target
                         layerVol = engine.mix.layerVol[target]
                         hasUndo = true; hasRedo = false
-                        autosave()
+                        autosave(); onProjectChanged()
                     }
                     dataTick++; tick = System.currentTimeMillis()
                 }
@@ -1148,7 +1151,7 @@ fun EditorScreen(
                         }
                         selectedLayer = 1; engine.mix.selectedLayer = 1
                         layerVol = engine.mix.layerVol[1]
-                        hasUndo = true; hasRedo = false; autosave()
+                        hasUndo = true; hasRedo = false; autosave(); onProjectChanged()
                     }
                     dataTick++; tick = System.currentTimeMillis()
                 }
@@ -2033,7 +2036,7 @@ fun EditorScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    title = draft.trim().ifBlank { title }
+                    title = draft.trim().take(60).ifBlank { title }
                     showTitleEdit = false; autosave()
                 }) { Text("Fatto", color = Blue) }
             },

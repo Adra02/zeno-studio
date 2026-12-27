@@ -66,7 +66,7 @@ fun AccountSyncDialog(
     }
 
     AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = { onDismiss() },
         title = { Text("Account Zeno") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -113,7 +113,7 @@ fun AccountSyncDialog(
                         }
                     }) { Text("Esci dall'account") }
                 }
-                TextButton(enabled = !busy, onClick = onDismiss) { Text("Chiudi") }
+                TextButton(onClick = onDismiss) { Text("Chiudi") }
             }
         },
     )
@@ -224,6 +224,20 @@ fun GoogleAccountGate(
                     onClick = { continueAfterFailure = true },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Apri i progetti dell'account") }
+                // Wrong account in this app is a real cause of "projects do
+                // not sync": never trap the user here without a way out.
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            runCatching { withContext(Dispatchers.IO) { auth.logout() } }
+                            session = null
+                            syncedUserId = null
+                            syncFailed = false
+                            message = ""
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Esci e usa un altro account Google") }
             }
         }
         return

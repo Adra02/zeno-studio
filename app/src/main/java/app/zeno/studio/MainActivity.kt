@@ -289,6 +289,42 @@ private fun StudioAuthenticatedApp(
     LaunchedEffect(Unit) { refresh() }
     LaunchedEffect(authRevision) { refresh() }
 
+    // Sync triggers: before this, nothing uploaded after the login gate
+    // unless the user opened Account or restarted the app, and the
+    // background worker skipped (as "success") while the app was open.
+    // Home mutations and returning from the editor sync in-process now;
+    // edits inside the editor queue a debounced background sync.
+    var syncRunning by remember { mutableStateOf(false) }
+    var lastHomeSyncAt by remember { mutableStateOf(System.currentTimeMillis()) }
+    fun syncHomeNow() {
+        if (syncRunning || openProject != null) return
+        if (accountAuth.currentSession() == null) return
+        syncRunning = true
+        lastHomeSyncAt = System.currentTimeMillis()
+        appScope.launch {
+            val result = runCatching { withContext(Dispatchers.IO) { cloudSync.syncNow() } }
+            syncRunning = false
+            result.onSuccess { message = it.message }
+                .onFailure { message = zeno.cloud.friendlySyncError(it) }
+            refresh()
+        }
+    }
+    fun queueSync(delaySeconds: Long = 5) {
+        SyncScheduling.now(context, RecSyncWorker::class.java, "zeno-rec-sync-now", delaySeconds)
+    }
+    // Returning to the app (e.g. after editing in Zeno Start) pulls changes.
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                System.currentTimeMillis() - lastHomeSyncAt > 30_000) {
+                syncHomeNow()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     // Progetto automatico da ZENO/condivisione: copia su IO, poi si apre.
     val pendingImport = importRequest.value
     LaunchedEffect(pendingImport?.first) {
@@ -315,6 +351,30 @@ private fun StudioAuthenticatedApp(
                         } else null
                         val alreadyImported = linkedLocalId?.let { store.load(it) }
                         if (alreadyImported != null) {
+                            // Same project shared again from Zeno Start: the
+                            // shared text/beat are newer than the local copy
+                            // whenever sync has not run yet. Merge them in
+                            // (voices untouched) instead of opening stale data.
+                            val (shareUris, shareText, _) = sharedParts(intent)
+                            if (!shareText.isNullOrBlank()) {
+                                alreadyImported.lyrics =
+                                    Logic.mergeLyrics(alreadyImported.lyrics, shareText)
+                            }
+                            val beatUri = shareUris.firstOrNull { uri ->
+                                Logic.classifyImport(
+                                    store.displayName(uri),
+                                    uri.lastPathSegment?.substringAfterLast('/').orEmpty(),
+                                    runCatching { context.contentResolver.getType(uri) }
+                                        .getOrNull() ?: "",
+                                ) == Logic.ImportKind.AUDIO
+                            }
+                            if (beatUri != null) {
+                                store.copyUriTo(beatUri, store.beatFile(alreadyImported.id))
+                                store.beatCacheFile(alreadyImported.id).delete()
+                                alreadyImported.beatName = store.displayName(beatUri)
+                            }
+                            val mix = MixSettings(); store.loadMix(alreadyImported.id, mix)
+                            store.save(alreadyImported, mix)
                             alreadyImported
                         } else {
                             store.importShared(uris, text, subject).also { imported ->
@@ -344,6 +404,7 @@ private fun StudioAuthenticatedApp(
                     // importata e quella riletta da disco: mai placeholder
                     // se una delle due ha il testo vero.
                     editorSession++
+                    queueSync()
                     openProject = imported.apply {
                         lyrics = Logic.mergeLyrics(
                             reloaded?.lyrics.orEmpty(), imported.lyrics)
@@ -427,7 +488,7 @@ private fun StudioAuthenticatedApp(
                         withContext(Dispatchers.Main) {
                             creating = false
                             result.onSuccess { p ->
-                                editorSession++; refresh(); openProject = p
+                                editorSession++; refresh(); queueSync(); openProject = p
                             }.onFailure {
                                 message = "Progetto non creato: " +
                                     store.friendlyIo(it)
@@ -443,7 +504,7 @@ private fun StudioAuthenticatedApp(
                     withContext(Dispatchers.Main) {
                         result.onSuccess { p ->
                             message = "Backup ripristinato ✓"
-                            editorSession++; refresh(); openProject = p
+                            editorSession++; refresh(); queueSync(); openProject = p
                         }.onFailure {
                             message = "Backup non ripristinato: " +
                                 store.friendlyIo(it)
@@ -467,7 +528,7 @@ private fun StudioAuthenticatedApp(
                     withContext(Dispatchers.Main) {
                         if (result.isSuccess) {
                             message = "Progetto duplicato ✓"
-                            refresh()
+                            refresh(); syncHomeNow()
                         } else {
                             message = "Duplicazione non riuscita: " +
                                 store.friendlyIo(result.exceptionOrNull()!!)
@@ -493,7 +554,7 @@ private fun StudioAuthenticatedApp(
                         message = if (result.isSuccess) "Rinominato ✓"
                             else "Rinomina non riuscita: " +
                                 store.friendlyIo(result.exceptionOrNull()!!)
-                        refresh()
+                        refresh(); if (result.isSuccess) syncHomeNow()
                     }
                 }
             },
@@ -501,7 +562,7 @@ private fun StudioAuthenticatedApp(
                 // La lista si aggiorna a eliminazione finita, non prima.
                 store.delete(id) {
                     appScope.launch(Dispatchers.Main) {
-                        message = "Progetto eliminato ✓"; refresh()
+                        message = "Progetto eliminato ✓"; refresh(); syncHomeNow()
                     }
                 }
             },
@@ -520,8 +581,8 @@ private fun StudioAuthenticatedApp(
                     EditorScreen(store, engine, current, appScope, onBack = {
                         engine.stopAll()
                         engine.activeProjectId = null
-                        refresh(); openProject = null
-                    })
+                        refresh(); openProject = null; syncHomeNow()
+                    }, onProjectChanged = { queueSync(30) })
                 }
             }
         }
@@ -599,7 +660,12 @@ fun HomeScreen(
             color = Grey, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp),
         )
         if (message.isNotBlank()) {
-            Text(message, color = if (message.startsWith("Importo")) Grey else Red,
+            Text(message, color = when {
+                    message.startsWith("Importo") || message.startsWith("Controllo") -> Grey
+                    message.contains("✓") || message.startsWith("Sincronizzazione completata") ||
+                        message.startsWith("Sei già aggiornato") -> Color(0xFF7BD88A)
+                    else -> Red
+                },
                 modifier = Modifier.padding(top = 10.dp))
         }
         Spacer(Modifier.height(18.dp))

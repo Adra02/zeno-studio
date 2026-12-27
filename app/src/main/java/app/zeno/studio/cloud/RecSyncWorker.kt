@@ -7,6 +7,7 @@ import androidx.work.WorkerParameters
 import app.zeno.studio.ProjectStore
 import zeno.cloud.SupabaseAuth
 import zeno.cloud.SupabaseProjectSync
+import zeno.cloud.SyncScheduling
 
 class RecSyncWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
@@ -16,7 +17,16 @@ class RecSyncWorker(context: Context, params: WorkerParameters) : Worker(context
                 it.processName == applicationContext.packageName &&
                     it.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
             } == true
-            if (appForeground) return Result.success() // UI/manual sync owns the live project; periodic sync waits for background.
+            if (appForeground) {
+                // The open editor/note owns the live project, so do not sync
+                // under it. But a one-time request (edit/login) must NOT be
+                // reported as done: retry keeps it alive until background,
+                // instead of silently consuming it with nothing uploaded.
+                // Periodic runs may skip: UI resume/home sync covers foreground.
+                return if (inputData.getBoolean(SyncScheduling.KEY_ONE_TIME, false)) {
+                    Result.retry()
+                } else Result.success()
+            }
             val auth = SupabaseAuth(applicationContext, "app.zeno.studio://auth-callback")
             if (auth.validSession() == null) return Result.success()
             val store = ProjectStore(applicationContext)

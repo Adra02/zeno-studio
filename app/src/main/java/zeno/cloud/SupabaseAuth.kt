@@ -53,6 +53,10 @@ class SupabaseAuth(private val context: Context, private val redirectUri: String
         )
         val query = listOf(
             "provider" to "google",
+            // Always let Alessandro pick the account: REC and Start must use
+            // the same Google user, and a silently auto-selected different
+            // account in one app makes projects "not sync" with no way out.
+            "prompt" to "select_account",
             "redirect_to" to redirectUri,
             "code_challenge" to challenge,
             "code_challenge_method" to "s256",

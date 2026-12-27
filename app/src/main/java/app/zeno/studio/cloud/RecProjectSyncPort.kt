@@ -21,11 +21,17 @@ class RecProjectSyncPort(context: Context, private val store: ProjectStore) : Pr
     private val staging = File(app.cacheDir, "zeno-sync-rec").apply { mkdirs() }
     private val cache = mutableMapOf<String, SyncProject>()
     private var cacheUser = ""
+    private var cacheReady = false
 
     override fun listForSync(userId: String): List<SyncProject> {
         check(store.flushPendingWrites()) { "Salvataggi REC ancora in corso: riprova la sincronizzazione." }
         val projects = store.list()
-        cache.clear(); cacheUser = userId
+        // Staging ZIPs from the previous run are copies of the voice lanes:
+        // delete them instead of accumulating one full copy per sync.
+        cache.values.forEach { runCatching { it.snapshotFile.delete() } }
+        staging.listFiles()?.filter { it.name.startsWith("snapshot-") && it.name.endsWith(".zip") }
+            ?.forEach { runCatching { it.delete() } }
+        cache.clear(); cacheUser = userId; cacheReady = true
         return projects.mapNotNull { meta ->
             val p = store.load(meta.id) ?: return@mapNotNull null
             if (identities.isDeleted(userId, p.id)) return@mapNotNull null
@@ -41,19 +47,20 @@ class RecProjectSyncPort(context: Context, private val store: ProjectStore) : Pr
     }
 
     override fun findBySyncId(userId: String, syncId: String): SyncProject? {
-        if (cacheUser != userId || syncId !in cache) listForSync(userId)
+        // A cache miss means "not a local project" (new remote project).
+        // Re-listing on every miss re-zipped every voice lane once per new
+        // remote project: first sync with many projects effectively hung.
+        if (!cacheReady || cacheUser != userId) listForSync(userId)
         return cache[syncId]
     }
 
     override fun applyRemote(userId: String, remote: RemoteProject, beatFile: File?, appSnapshot: File?) {
         var localId = identities.localIdFor(userId, remote.id)
         if (localId == null) {
-            // REC project IDs accept a UUID; using the canonical ID makes later recovery deterministic.
-            localId = remote.id
-            if (store.loadMeta(localId) == null) {
-                val created = store.create(remote.title)
-                localId = created.id
-            }
+            // REC project IDs accept a UUID; using the canonical ID makes
+            // later recovery deterministic (previously a random id was
+            // created, so identity loss produced a fresh duplicate).
+            localId = store.createWithId(remote.id, remote.title).id
             identities.bind(userId, localId, remote.id)
         }
 
@@ -65,6 +72,8 @@ class RecProjectSyncPort(context: Context, private val store: ProjectStore) : Pr
         val beat = store.beatFile(localId)
         if (beatFile != null && beatFile.isFile && beatFile.length() > 0) {
             beatFile.copyTo(beat, overwrite = true)
+            // Decoded-PCM cache belongs to the previous beat bytes.
+            runCatching { store.beatCacheFile(localId).delete() }
         } else if (remote.beatPath == null) {
             runCatching { beat.delete() }; runCatching { store.beatCacheFile(localId).delete() }
         }
@@ -99,7 +108,11 @@ class RecProjectSyncPort(context: Context, private val store: ProjectStore) : Pr
         val destination = File(staging, "snapshot-${UUID.randomUUID()}.zip")
         try {
             source.listFiles()?.filter { it.isFile }?.forEach { file ->
-                if (file.name in setOf("lyrics.txt", "beat.bin", "beat.pcm") || file.name.endsWith(".tmp")) return@forEach
+                // Only the real REC lane: meta + voice WAV/cuts. Undo/redo
+                // backups, checkpoints and import temps used to be uploaded
+                // too, bloating every snapshot and resurrecting checkpoints.
+                if (file.name != "meta.properties" &&
+                    !Regex("layer[0-7]\\.(wav|cuts)").matches(file.name)) return@forEach
                 val target = File(temp, file.name)
                 if (file.name == "meta.properties") {
                     val properties = Properties()
@@ -143,7 +156,8 @@ class RecProjectSyncPort(context: Context, private val store: ProjectStore) : Pr
             dest.listFiles()?.filter { it.name == "meta.properties" || it.name.startsWith("layer") }
                 ?.forEach { it.deleteRecursively() }
             root.listFiles()?.forEach { child ->
-                if (child.isDirectory || (child.name != "meta.properties" && !child.name.startsWith("layer"))) return@forEach
+                if (child.isDirectory || (child.name != "meta.properties" &&
+                    !Regex("layer[0-7]\\.(wav|cuts)").matches(child.name))) return@forEach
                 val target = File(dest, child.name)
                 child.copyTo(target, overwrite = true)
             }

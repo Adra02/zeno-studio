@@ -285,6 +285,7 @@ class SupabaseProjectSync(
 
     @Synchronized
     fun syncNow(): Result {
+        storageExistsCache.clear()
         val session = auth.validSession() ?: throw IllegalStateException("Accedi prima di sincronizzare.")
         val token = session.accessToken
         val remoteBefore = fetchProjects(token).associateBy { it.id }
@@ -292,6 +293,8 @@ class SupabaseProjectSync(
         var uploaded = 0
         var conflicts = 0
         var tombstonesSent = 0
+        var warnings = 0
+        val warningMessages = linkedSetOf<String>()
 
         // Tombstones are durable until the server confirms the version. A tombstone is never silently resurrected.
         for (tombstone in port.tombstones(session.userId)) {
@@ -317,13 +320,14 @@ class SupabaseProjectSync(
         }
 
         for (item in local) {
+          try {
             val remote = remoteBefore[item.syncId]
             val last = state.entry(session.userId, item.syncId)
             val beatHash = item.beatFile?.takeIf { it.isFile && it.length() > 0 }?.let(::sha256)
             // Missing local beat bytes are not interpreted as a deletion: keep the current cloud beat hash.
             val effectiveBeatHash = beatHash ?: remote?.beatSha256
             val localSharedHash = sha256(
-                listOf(item.title.trim(), item.sharedText, item.beatName, effectiveBeatHash.orEmpty())
+                listOf(normalizedTitle(item.title), item.sharedText, item.beatName, effectiveBeatHash.orEmpty())
                     .joinToString("\u001F")
             )
             val localSnapshotHash = sha256(item.snapshotFile)
@@ -389,7 +393,7 @@ class SupabaseProjectSync(
                     conflictBeatSha = remote?.beatSha256
                 }
                 val conflictSharedHash = sha256(
-                    listOf(conflictTitle.trim(), conflictText, conflictBeatName, conflictBeatSha.orEmpty())
+                    listOf(normalizedTitle(conflictTitle), conflictText, conflictBeatName, conflictBeatSha.orEmpty())
                         .joinToString("\u001F")
                 )
                 val conflictSnapshotPath = "${session.userId}/${item.syncId}/$appType/snapshot-$localSnapshotHash.zip"
@@ -446,7 +450,7 @@ class SupabaseProjectSync(
                 beatHashForCommit = remote?.beatSha256
             }
             val selectedSharedHash = sha256(
-                listOf(selectedTitle.trim(), selectedText, selectedBeatName, beatHashForCommit.orEmpty())
+                listOf(normalizedTitle(selectedTitle), selectedText, selectedBeatName, beatHashForCommit.orEmpty())
                     .joinToString("\u001F")
             )
 
@@ -483,14 +487,20 @@ class SupabaseProjectSync(
             )
             uploaded++
             if (result.second) conflicts++
+          } catch (e: Exception) {
+            // One broken project must not block every other project forever.
+            // Auth/network failures still abort: retrying per project is pointless.
+            if (isFatalSyncError(e)) throw e
+            warnings++
+            warningMessages += "Progetto \u201C${item.title}\u201D non caricato: ${friendlySyncError(e)}"
+          }
         }
 
         // Re-read the canonical head after uploads; server-side lane-aware commits preserve disjoint concurrent edits.
         val remoteAfter = fetchProjects(token)
         var downloaded = 0
-        var warnings = 0
-        val warningMessages = linkedSetOf<String>()
         for (remote in remoteAfter) {
+          try {
             val existing = port.findBySyncId(session.userId, remote.id)
             if (remote.deleted) {
                 if (existing != null) {
@@ -507,7 +517,7 @@ class SupabaseProjectSync(
             val localSharedHash = existing?.let {
                 val localBeatHash = it.beatFile?.takeIf { f -> f.isFile && f.length() > 0 }?.let(::sha256)
                 val effectiveBeat = localBeatHash ?: remote.beatSha256
-                sha256(listOf(it.title.trim(), it.sharedText, it.beatName, effectiveBeat.orEmpty()).joinToString("\u001F"))
+                sha256(listOf(normalizedTitle(it.title), it.sharedText, it.beatName, effectiveBeat.orEmpty()).joinToString("\u001F"))
             }
             val localSnapshotHash = existing?.snapshotFile?.takeIf { it.isFile }?.let(::sha256)
             val remoteAppSnapshotHash = if (appType == APP_REC) remote.recSnapshotSha256 else remote.startSnapshotSha256
@@ -593,7 +603,7 @@ class SupabaseProjectSync(
                         )
                         if (storedPath != remote.beatPath || existingBeatHash != remote.beatSha256) {
                             val repairedHash = sha256(
-                                listOf(remote.title.trim(), remote.sharedText, remote.beatName, existingBeatHash)
+                                listOf(normalizedTitle(remote.title), remote.sharedText, remote.beatName, existingBeatHash)
                                     .joinToString("\u001F")
                             )
                             val repaired = commit(
@@ -653,8 +663,16 @@ class SupabaseProjectSync(
                 }
             }
             state.set(session.userId, remote.id, effectiveRevision, effectiveSharedHash, effectiveSnapshotHash)
+          } catch (e: Exception) {
+            if (isFatalSyncError(e)) throw e
+            warnings++
+            warningMessages += "Progetto \u201C${remote.title}\u201D non aggiornato: ${friendlySyncError(e)}"
+          }
         }
 
+        // Snapshot ZIPs are per-sync staging copies of the voice lanes: never
+        // leave one behind per project per sync in the cache directory.
+        local.forEach { runCatching { it.snapshotFile.delete() } }
         val conflictCount = conflicts
         val baseMessage = "Sincronizzazione completata: $uploaded caricati, $downloaded aggiornati, $conflictCount nuovi conflitti conservati, $tombstonesSent eliminazioni sincronizzate."
         return Result(
@@ -665,6 +683,16 @@ class SupabaseProjectSync(
         )
     }
 
+    private fun isFatalSyncError(e: Throwable): Boolean {
+        val raw = e.message.orEmpty()
+        return raw.contains("HTTP 401") || raw.contains("HTTP 403") ||
+            raw.contains("UnknownHost", true) || raw.contains("Unable to resolve host", true) ||
+            raw.contains("Accedi prima", true) || raw.contains("Sessione Google", true)
+    }
+
+    /** Must match the server hash input: trimmed title, blank becomes the server default. */
+    private fun normalizedTitle(title: String): String = title.trim().ifBlank { "Nuovo progetto" }
+
     private fun stableOperationId(userId: String, projectId: String, baseRevision: Long,
                                   sourceApp: String, sharedHash: String, snapshotHash: String,
                                   deleted: Boolean): String = UUID.nameUUIDFromBytes(
@@ -672,9 +700,24 @@ class SupabaseProjectSync(
     ).toString()
 
     private fun fetchProjects(token: String): List<RemoteProject> {
-        val raw = request("/rest/v1/zeno_projects?select=*&order=updated_at.asc", "GET", token = token)
-        val array = JSONArray(String(raw, Charsets.UTF_8))
-        return (0 until array.length()).mapNotNull { i -> runCatching { array.getJSONObject(i).toRemote() }.getOrNull() }
+        // PostgREST caps a response (1000 rows by default): page through every
+        // project instead of silently never seeing the ones past the cap.
+        val pageSize = 500
+        val all = mutableListOf<RemoteProject>()
+        var offset = 0
+        while (true) {
+            val raw = request(
+                "/rest/v1/zeno_projects?select=*&order=updated_at.asc,id.asc&limit=$pageSize&offset=$offset",
+                "GET", token = token,
+            )
+            val array = JSONArray(String(raw, Charsets.UTF_8))
+            for (i in 0 until array.length()) {
+                runCatching { array.getJSONObject(i).toRemote() }.getOrNull()?.let { all += it }
+            }
+            if (array.length() < pageSize) break
+            offset += pageSize
+        }
+        return all
     }
 
     private fun JSONObject.toRemote() = RemoteProject(
@@ -700,7 +743,7 @@ class SupabaseProjectSync(
         val body = JSONObject()
             .put("p_project_id", projectId).put("p_base_revision", baseRevision)
             .put("p_operation_id", operationId).put("p_device_id", deviceId())
-            .put("p_source_app", sourceApp).put("p_title", title)
+            .put("p_source_app", sourceApp).put("p_title", normalizedTitle(title))
             .put("p_shared_text", text).put("p_beat_name", beatName)
             .put("p_beat_path", beatPath ?: JSONObject.NULL).put("p_beat_sha256", beatHash ?: JSONObject.NULL)
             .put("p_snapshot_path", snapshotPath ?: JSONObject.NULL).put("p_snapshot_sha256", snapshotHash ?: JSONObject.NULL)
@@ -775,7 +818,18 @@ class SupabaseProjectSync(
         return manifestPath
     }
 
+    private val storageExistsCache = mutableMapOf<String, Boolean>()
+
     private fun storageObjectExists(token: String, bucket: String, path: String): Boolean {
+        storageExistsCache[path]?.let { return it }
+        val result = storageObjectExistsUncached(token, bucket, path)
+        // Only cache definitive answers: a transient failure returns true above
+        // and must not be remembered as proof for the rest of the run.
+        if (!result) storageExistsCache[path] = false
+        return result
+    }
+
+    private fun storageObjectExistsUncached(token: String, bucket: String, path: String): Boolean {
         val encoded = path.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
         val conn = (URL(auth.projectUrl("storage/v1/object/info/$bucket/$encoded")).openConnection() as HttpURLConnection).apply {
             requestMethod = "HEAD"; connectTimeout = 20_000; readTimeout = 30_000
@@ -794,6 +848,7 @@ class SupabaseProjectSync(
     }
 
     private fun uploadSingleObject(token: String, bucket: String, path: String, file: File, mime: String) {
+        storageExistsCache.remove(path)
         uploadSingleObjectOnce(token, bucket, path, file, mime)
         // Never let a database commit point at an object Storage did not retain.
         if (!storageObjectExists(token, bucket, path)) {

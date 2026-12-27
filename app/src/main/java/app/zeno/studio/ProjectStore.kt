@@ -80,6 +80,20 @@ class ProjectStore(context: Context) {
             ?.sortedByDescending { it.updatedAt } ?: emptyList()
     }
 
+    /**
+     * Create with a caller-chosen id (cloud import uses the canonical sync
+     * UUID, so re-import after identity loss finds the same folder instead
+     * of creating a duplicate project every time).
+     */
+    fun createWithId(id: String, title: String = "Nuova traccia"): StudioProject {
+        requireValidId(id)
+        val existing = load(id)
+        if (existing != null) return existing
+        val p = StudioProject(id, title.trim().take(60).ifBlank { "Nuova traccia" })
+        save(p, MixSettings())
+        return p
+    }
+
     fun create(title: String = "Nuova traccia"): StudioProject {
         var id: String
         do {
