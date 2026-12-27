@@ -4,23 +4,72 @@ on:
 permissions:
   contents: write
 jobs:
-  inspect:
+  import:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Inspect ZIP
+        with:
+          fetch-depth: 0
+      - name: Import REC source and clean
         run: |
-          ls -la *.zip
+          set -euxo pipefail
+          cp .github/workflows/android.yml /tmp/android-old.yml
           Z=Zeno-REC-0.36.0-Start-3.1.30-sync-fix-sorgente.zip
           sha256sum "$Z"
-          unzip -l "$Z" | head -n 60
-          echo ---TAIL---
-          unzip -l "$Z" | tail -n 60
-          mkdir -p /tmp/x
+          rm -rf /tmp/x && mkdir -p /tmp/x
           unzip -q -o "$Z" -d /tmp/x
-          echo ---TOP---
-          find /tmp/x -maxdepth 3 | sort | head -n 200
-          echo ---VERSIONS---
-          grep -RInE "0\.36\.0|3\.1\.30|versionName|versionCode" /tmp/x --exclude-dir=node_modules --exclude-dir=.git --exclude='*.zip' --exclude='*.apk' | head -n 200 || true
-          echo ---NESTED---
-          find /tmp/x -type f \( -name '*.zip' -o -name '*.apk' -o -name '*.keystore' -o -name '*.jks' \) -exec ls -l {} \;
+          SRC=/tmp/x/Zeno-Mobile-Google-Sync/rec
+          test -d "$SRC/app"
+          grep -q "versionCode 36" "$SRC/app/build.gradle"
+          grep -q "versionName '0.36.0'" "$SRC/app/build.gradle"
+          echo ---ANDROID-YML-DIFF---
+          diff -u /tmp/android-old.yml "$SRC/.github/workflows/android.yml" || true
+          rsync -a --delete --exclude='.git/' --exclude='.github/workflows/' "$SRC/" ./
+          rm -rf app/build build .gradle local.properties
+          find . -path ./.git -prune -o -type f -name '*.zip' -print -delete
+          find . -path ./.git -prune -o -type f -name '*.apk' -print -delete
+          ls -la
+          git status --short
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build and verify APK
+        run: |
+          set -euxo pipefail
+          export ZENO_SUPABASE_URL=$(sed -n 's/.*ZENO_SUPABASE_URL:[[:space:]]*//p' /tmp/android-old.yml | head -1)
+          export ZENO_SUPABASE_ANON_KEY=$(sed -n 's/.*ZENO_SUPABASE_ANON_KEY:[[:space:]]*//p' /tmp/android-old.yml | head -1)
+          test -n "$ZENO_SUPABASE_URL"
+          test -n "$ZENO_SUPABASE_ANON_KEY"
+          gradle --no-daemon testDebugUnitTest assembleRelease
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -f "$APK"
+          cp "$APK" studio.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt" dump badging studio.apk | tee /tmp/badging.txt
+          grep -q "versionCode='36'" /tmp/badging.txt
+          grep -q "versionName='0.36.0'" /tmp/badging.txt
+          grep -q "application-label:'Zeno REC'" /tmp/badging.txt
+          "$BT/apksigner" verify --print-certs studio.apk | tee /tmp/certs.txt
+          CERT=$(grep -oE '[0-9a-fA-F]{64}' /tmp/android-old.yml | head -1)
+          echo "expected cert $CERT"
+          grep -qi "$CERT" /tmp/certs.txt
+          sha256sum studio.apk | tee studio.apk.sha256
+          ls -lh studio.apk
+      - name: Commit imported source
+        run: |
+          set -euxo pipefail
+          rm -f studio.apk studio.apk.sha256
+          rm -rf app/build build .gradle
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- . ':(exclude).github/workflows/android.yml' ':(exclude).github/workflows/import-source.yml'
+          git status --short
+          git diff --cached --stat
+          if git diff --cached --quiet; then echo 'No source changes'; exit 1; fi
+          git commit -m "release: Zeno REC 0.36.0 sync fix"
+          git push origin HEAD:main
+          git log -1 --oneline
