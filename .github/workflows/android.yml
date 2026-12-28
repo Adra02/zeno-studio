@@ -37,9 +37,9 @@ jobs:
       - name: Prepara APK e hash
         run: |
           mkdir -p dist
-          cp studio.apk dist/Zeno-REC-0.39.0-debug.apk
-          cd dist && sha256sum Zeno-REC-0.39.0-debug.apk > Zeno-REC-0.39.0-debug.apk.sha256
-          cat Zeno-REC-0.39.0-debug.apk.sha256
+          cp studio.apk dist/studio.apk
+          cd dist && sha256sum studio.apk > studio.apk.sha256
+          cat studio.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: Zeno-REC-0.39.0
