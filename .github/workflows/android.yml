@@ -31,18 +31,21 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk studio.apk
           AAPT="$(ls "$ANDROID_SDK_ROOT"/build-tools/*/aapt | sort -V | tail -1)"
           "$AAPT" dump badging studio.apk | tee /tmp/badging.txt
-          grep -q "versionCode='38'" /tmp/badging.txt
-          grep -q "versionName='0.38.0'" /tmp/badging.txt
+          grep -q "versionCode='39'" /tmp/badging.txt
+          grep -q "versionName='0.39.0'" /tmp/badging.txt
           grep -q "application-label:'Zeno REC'" /tmp/badging.txt
-          sha256sum studio.apk | tee studio.apk.sha256
+      - name: Prepara APK e hash
+        run: |
+          mkdir -p dist
+          cp studio.apk dist/Zeno-REC-0.39.0-debug.apk
+          cd dist && sha256sum Zeno-REC-0.39.0-debug.apk > Zeno-REC-0.39.0-debug.apk.sha256
+          cat Zeno-REC-0.39.0-debug.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: zeno-studio-debug-apk
-          path: |
-            studio.apk
-            studio.apk.sha256
+          name: Zeno-REC-0.39.0
+          path: dist/*
       - name: Pubblica APK nella release del tag
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" studio.apk studio.apk.sha256 --clobber
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
