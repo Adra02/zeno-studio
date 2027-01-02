@@ -236,8 +236,9 @@ class LogicTest {
             Triple("beat.mp3", "audio/mpeg", null),
         )
         assertEquals(testo to "beat.mp3", simulateImport(testo, unreadable))
-        // File piu' completo di EXTRA_TEXT troncato: vince il file.
-        assertEquals(testo to "beat.mp3",
+        // Senza revisione non sostituisce un EXTRA_TEXT esistente col file:
+        // evitare una vecchia copia più lunga che sovrascrive il nuovo testo.
+        assertEquals("prima barra" to "beat.mp3",
             simulateImport("prima barra", streams))
         // Beat senza estensione/MIME con EXTRA_TEXT presente: non si
         // scarta, e' il beat (testo gia' arrivato dall'intent).
@@ -268,11 +269,51 @@ class LogicTest {
     @Test fun mergeLyricsPreservaLaVersionePiuCompleta() {
         assertEquals("testo vero", Logic.mergeLyrics("testo vero", ""))
         assertEquals("testo vero", Logic.mergeLyrics("", "testo vero"))
-        assertEquals("versione completa", Logic.mergeLyrics(
+        assertEquals("bozza", Logic.mergeLyrics(
             "bozza", "versione completa"))
         // Regressione import ZENO: autosave vuoto non azzera il testo.
         assertEquals("testo vero", Logic.lyricsToSave("", "testo vero"))
         assertEquals("nuovo", Logic.lyricsToSave("nuovo", "vecchio"))
+    }
+
+    @Test fun mergeLyricsPiuBreveNonSostituisceUnaVersionePiuVecchia() {
+        assertEquals("testo vecchio molto lungo",
+            Logic.mergeLyricsByRevision("testo vecchio molto lungo", "nuova breve", 7L, 6L))
+        assertEquals("nuova breve",
+            Logic.mergeLyricsByRevision("testo vecchio molto lungo", "nuova breve", 7L, 8L))
+        assertEquals("testo vecchio molto lungo",
+            Logic.mergeLyricsByRevision("testo vecchio molto lungo", "nuova breve", 7L, 7L))
+        assertEquals("", Logic.cleanServerNullableText(null))
+        assertEquals("", Logic.cleanServerNullableText("null"))
+        assertEquals("città", Logic.cleanServerNullableText(" città "))
+        assertTrue(Logic.shouldConfirmReplacement(true, true))
+        assertTrue(!Logic.shouldConfirmReplacement(false, true))
+    }
+
+    @Test fun offsetLatenaSelezioneETouchSlop() {
+        assertEquals(0L, Logic.compensatedRecordingStartFrame(100, 300))
+        assertEquals(5280L, Logic.compensatedRecordingStartFrame(19680, 300))
+        assertEquals(-300, Logic.latencyOffsetFromWireLatency(-900))
+        assertEquals(300, Logic.latencyOffsetFromWireLatency(900))
+        assertTrue(Logic.isTimelineTap(8f, 12f))
+        assertTrue(!Logic.isTimelineTap(13f, 12f))
+        assertEquals(Logic.SAMPLE_RATE / 5L, Logic.segmentSelectionToleranceFrames())
+    }
+
+    @Test fun segmentazioneConIsteresiEMinimoSilenzio() {
+        val sr = Logic.SAMPLE_RATE
+        val samples = ShortArray(sr * 3)
+        for (i in sr until sr + sr / 2) samples[i] = 1000
+        for (i in sr * 2 until sr * 2 + sr / 20) samples[i] = 0
+        val found = Logic.findSegmentsHysteresis(
+            samples,
+            enterThreshold = 500,
+            exitThreshold = 100,
+            minSilenceFrames = sr / 10,
+            minSegmentFrames = sr / 10,
+        )
+        assertEquals(1, found.size)
+        assertEquals(sr.toLong(), found[0].start)
     }
 
     @Test fun binarioNonDiventaTesto() {

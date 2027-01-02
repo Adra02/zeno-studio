@@ -22,17 +22,22 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Test logica/MP3 e build APK
-        run: gradle :app:testDebugUnitTest :app:assembleDebug --console=plain
+        run: |
+          test -n "$SUPABASE_URL"
+          test -n "$SUPABASE_ANON_KEY"
+          test "$SUPABASE_URL" != "https://YOUR_PROJECT_REF.supabase.co"
+          test "$SUPABASE_ANON_KEY" != "YOUR_SUPABASE_ANON_OR_PUBLISHABLE_KEY"
+          gradle :app:testDebugUnitTest :app:assembleRelease --max-workers=1 --console=plain
       - name: Verifica firma stabile ZENO
         run: |
           APKSIGNER="$(ls "$ANDROID_SDK_ROOT"/build-tools/*/apksigner | sort -V | tail -1)"
-          "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | tee /tmp/certs.txt
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee /tmp/certs.txt
           grep -qi 'a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f' /tmp/certs.txt
-          cp app/build/outputs/apk/debug/app-debug.apk studio.apk
+          cp app/build/outputs/apk/release/app-release.apk studio.apk
           AAPT="$(ls "$ANDROID_SDK_ROOT"/build-tools/*/aapt | sort -V | tail -1)"
           "$AAPT" dump badging studio.apk | tee /tmp/badging.txt
-          grep -q "versionCode='39'" /tmp/badging.txt
-          grep -q "versionName='0.39.0'" /tmp/badging.txt
+          grep -q "versionCode='40'" /tmp/badging.txt
+          grep -q "versionName='0.40.0'" /tmp/badging.txt
           grep -q "application-label:'Zeno REC'" /tmp/badging.txt
       - name: Prepara APK e hash
         run: |
@@ -42,7 +47,7 @@ jobs:
           cat studio.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: Zeno-REC-0.39.0
+          name: Zeno-REC-0.40.0
           path: dist/*
       - name: Pubblica APK nella release del tag
         if: startsWith(github.ref, 'refs/tags/')

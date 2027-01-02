@@ -70,8 +70,82 @@ object Logic {
     fun mergeLyrics(current: String, candidate: String): String = when {
         candidate.isBlank() -> current
         current.isBlank() -> candidate
-        candidate.length >= current.length -> candidate
+        // Conservatore: senza revisione esplicita non sostituire una copia
+        // più vecchia soltanto perché il nuovo payload è più corto/lungo.
         else -> current
+    }
+
+    /**
+     * Le copie condivise usano la revisione, mai la lunghezza: una revisione
+     * nuova più corta deve sostituire una bozza vecchia più lunga.
+     */
+    fun mergeLyricsByRevision(
+        current: String,
+        candidate: String,
+        currentRevision: Long,
+        candidateRevision: Long,
+    ): String {
+        if (candidate.isBlank()) return current
+        if (current.isBlank()) return candidate
+        if (candidateRevision > currentRevision) return candidate
+        if (candidateRevision == currentRevision) return current
+        return current
+    }
+
+    /** JSON/server nullable non deve mai diventare la stringa letterale "null". */
+    fun cleanServerNullableText(value: String?): String =
+        value?.takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) }
+            ?.trim().orEmpty()
+
+    /** Compensazione offline a partire dal punch-in, sempre in frame coerenti. */
+    fun compensatedRecordingStartFrame(punchFrame: Long, offsetMs: Int): Long =
+        (punchFrame - offsetMs.toLong() * SAMPLE_RATE / 1000L).coerceAtLeast(0L)
+
+    fun latencyOffsetFromWireLatency(wireLatencyMs: Int): Int =
+        wireLatencyMs.coerceIn(-300, 300)
+
+    fun shouldConfirmReplacement(hasExistingWork: Boolean, hasIncomingWork: Boolean): Boolean =
+        hasExistingWork && hasIncomingWork
+
+    /** Touch timeline: distinguere un tap da uno scroll usando lo slop Android. */
+    fun isTimelineTap(horizontalTravelPx: Float, touchSlopPx: Float): Boolean =
+        kotlin.math.abs(horizontalTravelPx) <= touchSlopPx
+
+    /** Selezione clip: tolleranza breve, mai 1s sulla linea iniziale. */
+    fun segmentSelectionToleranceFrames(): Long = SAMPLE_RATE / 5L
+
+    /** Segmentation hysteresis: enter threshold + exit threshold and minimum silence. */
+    fun findSegmentsHysteresis(
+        samples: ShortArray,
+        enterThreshold: Int,
+        exitThreshold: Int = enterThreshold / 2,
+        minSilenceFrames: Int = SAMPLE_RATE / 10,
+        minSegmentFrames: Int = SAMPLE_RATE / 10,
+    ): List<Segment> {
+        if (samples.isEmpty()) return emptyList()
+        val enter = enterThreshold.coerceAtLeast(1)
+        val exit = exitThreshold.coerceIn(0, enter)
+        val segments = mutableListOf<Segment>()
+        var start = -1
+        var lastLoud = -1
+        var lastPeak = false
+        for (i in samples.indices) {
+            val loud = abs(samples[i].toInt())
+            val active = if (start < 0) loud >= enter
+                else if (lastPeak) loud >= exit else loud >= enter
+            lastPeak = active
+            if (active) {
+                if (start < 0) start = i
+                lastLoud = i
+            } else if (start >= 0 && i - lastLoud >= minSilenceFrames) {
+                if (lastLoud + 1 - start >= minSegmentFrames)
+                    segments += Segment(start.toLong(), (lastLoud + 1).toLong())
+                start = -1; lastLoud = -1
+            }
+        }
+        if (start >= 0 && lastLoud + 1 - start >= minSegmentFrames)
+            segments += Segment(start.toLong(), (lastLoud + 1).toLong())
+        return segments
     }
 
     /**

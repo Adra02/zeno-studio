@@ -1,6 +1,6 @@
 # Zeno REC Android
 
-App Android nativa Kotlin + Jetpack Compose. Versione corrente **0.39.0** (versionCode 39), con account Zeno e sincronizzazione.
+App Android nativa Kotlin + Jetpack Compose. Versione corrente **0.40.0** (versionCode 40), con account Zeno e sincronizzazione.
 
 La registrazione, le tracce vocali, le lane, i tagli, undo/redo, i mix e gli export restano nel modello locale già esistente. Non sono stati aggiunti plugin audio, VST, Auto-Tune o correzione dell'intonazione.
 
@@ -14,10 +14,13 @@ La registrazione, le tracce vocali, le lane, i tagli, undo/redo, i mix e gli exp
 Da questa cartella, con Gradle 8.9 disponibile nel PATH:
 
 ```bash
-gradle :app:testDebugUnitTest :app:assembleDebug --console=plain
+gradle :app:testDebugUnitTest :app:assembleRelease --console=plain
 ```
 
-L'APK debug viene creato in `app/build/outputs/apk/debug/app-debug.apk`.
+La release viene creata in `app/build/outputs/apk/release/app-release.apk`.
+La build universalizza `arm64-v8a` e `armeabi-v7a` nello stesso APK; non genera
+split APK diversi. La build release è firmata dalla stessa chiave stabile
+tracciata da CI, non usa una chiave debug o una rotazione della chiave esistente.
 
 ## Supabase
 

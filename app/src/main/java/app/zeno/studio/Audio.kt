@@ -545,7 +545,7 @@ object Wav {
 }
 
 data class LatencyInfo(val estimatedMonitorMs: Double, val underruns: Int,
-                       val wiredHeadphones: Boolean)
+                       val wiredHeadphones: Boolean, val bluetoothOutput: Boolean = false)
 
 /**
  * Motore leggero: play beat+layer (solo volumi/mute), registra manuale
@@ -710,6 +710,15 @@ class AudioEngine(context: Context) {
 
     fun wiredHeadphones(): Boolean = wiredHeadphoneDevice() != null
 
+    fun bluetoothOutput(): Boolean =
+        if (Build.VERSION.SDK_INT >= 23) {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            } == true
+        } else false
+
     fun latencyInfo(): LatencyInfo {
         val recMin = AudioRecord.getMinBufferSize(Logic.SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -718,7 +727,7 @@ class AudioEngine(context: Context) {
         val frames = (if (recMin > 0) recMin / 2 else 0) +
             (if (trackMin > 0) trackMin / 4 else 0)
         return LatencyInfo(frames * 1000.0 / Logic.SAMPLE_RATE, underruns,
-            wiredHeadphones())
+            wiredHeadphones(), bluetoothOutput())
     }
 
     private fun newLowLatencyTrack(): AudioTrack {
@@ -967,8 +976,7 @@ class AudioEngine(context: Context) {
         // durante il conto non deve avanzare né farsi sentire.
         if (playing) pause()
         punchFrame = positionFrames.coerceAtLeast(0L)
-        val recordOffsetFrames = mix.recordOffsetMs.toLong() * Logic.SAMPLE_RATE / 1000L
-        val saveStartFrame = (punchFrame - recordOffsetFrames).coerceAtLeast(0L)
+        val saveStartFrame = Logic.compensatedRecordingStartFrame(punchFrame, mix.recordOffsetMs)
         recordEndFrame = if (endFrame > punchFrame) endFrame else Long.MAX_VALUE
         positionFrames = punchFrame
         countInDeadlineNanos = Logic.countInDeadlineNanos(
@@ -1044,11 +1052,6 @@ class AudioEngine(context: Context) {
             }
             while (recording && recordSession.get() == session) {
                 if (punchFrame + capturedSize >= recordEndFrame) break
-                if (capturedSize >= Logic.SAMPLE_RATE * 60 * 15) {
-                    lastError = "Registrazione fermata a 15 minuti: " +
-                        "take salvato, continua da dove vuoi"
-                    break
-                }
                 val read = recorder.read(buf, 0, block)
                 val readEndNanos = System.nanoTime()
                 if (read <= 0) {

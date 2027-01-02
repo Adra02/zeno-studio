@@ -181,9 +181,7 @@ fun sharedParts(intent: Intent): Triple<List<Uri>, String?, String?> {
     // Vince la copia PIU' COMPLETA tra tutti i canali dove ZENO mette
     // il testo: mai la prima trovata se e' tronca o e' solo il titolo.
     val extraText = listOf(
-        runCatching {
-            intent.getStringExtra("app.zeno.extra.TESTO")
-        }.getOrNull(),
+        runCatching { intent.getStringExtra("app.zeno.extra.TESTO") }.getOrNull(),
         runCatching {
             intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         }.getOrNull(),
@@ -375,8 +373,14 @@ private fun StudioAuthenticatedApp(
                             // (voices untouched) instead of opening stale data.
                             val (shareUris, shareText, _) = sharedParts(intent)
                             if (!shareText.isNullOrBlank()) {
-                                alreadyImported.lyrics =
-                                    Logic.mergeLyrics(alreadyImported.lyrics, shareText)
+                                val candidateRevision = intent.getLongExtra(
+                                    "app.zeno.extra.LYRICS_REVISION",
+                                    intent.getLongExtra("app.zeno.extra.PROJECT_REVISION", 0L),
+                                )
+                                alreadyImported.lyrics = Logic.mergeLyricsByRevision(
+                                    alreadyImported.lyrics, shareText,
+                                    currentRevision = 0L, candidateRevision = candidateRevision,
+                                )
                             }
                             val beatUri = shareUris.firstOrNull { uri ->
                                 Logic.classifyImport(

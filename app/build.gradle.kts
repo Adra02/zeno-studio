@@ -15,6 +15,13 @@ fun zenoCfg(name: String): String =
         .replace("\\", "\\\\").replace("\"", "\\\"")
 val supabaseUrl = zenoCfg("SUPABASE_URL")
 val supabaseAnonKey = zenoCfg("SUPABASE_ANON_KEY")
+val releaseBuild = gradle.startParameter.taskNames.any {
+    it.contains("Release", ignoreCase = true) || it.contains("assembleRelease", ignoreCase = true)
+}
+if (releaseBuild && (supabaseUrl.isBlank() || supabaseAnonKey.isBlank() ||
+        supabaseUrl.contains("YOUR_PROJECT") || supabaseAnonKey.contains("YOUR_SUPABASE"))) {
+    throw GradleException("Build release bloccata: configura SUPABASE_URL e SUPABASE_ANON_KEY.")
+}
 
 android {
     namespace = "app.zeno.studio"
@@ -23,9 +30,9 @@ android {
         applicationId = "app.zeno.studio"
         minSdk = 26
         targetSdk = 34
-        versionCode = 39
-        versionName = "0.39.0"
-        ndk { abiFilters += listOf("arm64-v8a") }
+        versionCode = 40
+        versionName = "0.40.0"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
     }
