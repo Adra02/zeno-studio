@@ -404,10 +404,12 @@ class ProjectStore(context: Context) {
                 var entry = zip.nextEntry
                 while (entry != null) {
                     val name = entry.name.replace('\\', '/')
+                    val isProjectFile = name == "meta.properties" ||
+                        name == "lyrics.txt" ||
+                        name == "beat.bin" ||
+                        name.matches(Regex("layer[0-7]\\.(wav|cuts)"))
                     if (!entry.isDirectory && name.isNotBlank() && '/' !in name &&
-                        name != "." && name != ".." &&
-                        (name == "meta.properties" || name == "lyrics.txt" ||
-                            name.matches(Regex("beat\\.(bin|pcm)|beat\\.bin|layer[0-7]\\.(wav|cuts)"))) {
+                        name != "." && name != ".." && isProjectFile) {
                         val dest = File(dir(target.id), name)
                         dest.outputStream().use { zip.copyTo(it) }
                     }
