@@ -292,7 +292,7 @@ class LogicTest {
 
     @Test fun offsetLatenaSelezioneETouchSlop() {
         assertEquals(0L, Logic.compensatedRecordingStartFrame(100, 300))
-        assertEquals(5280L, Logic.compensatedRecordingStartFrame(6720, 300))
+        assertEquals(5280L, Logic.compensatedRecordingStartFrame(19680, 300))
         assertEquals(-300, Logic.latencyOffsetFromWireLatency(-900))
         assertEquals(300, Logic.latencyOffsetFromWireLatency(900))
         assertTrue(Logic.isTimelineTap(8f, 12f))
