@@ -27,7 +27,7 @@ jobs:
           test -n "$SUPABASE_ANON_KEY"
           test "$SUPABASE_URL" != "https://YOUR_PROJECT_REF.supabase.co"
           test "$SUPABASE_ANON_KEY" != "YOUR_SUPABASE_ANON_OR_PUBLISHABLE_KEY"
-          gradle :app:testDebugUnitTest :app:assembleRelease --console=plain
+          gradle :app:testDebugUnitTest :app:assembleRelease --max-workers=1 --console=plain
       - name: Verifica firma stabile ZENO
         run: |
           APKSIGNER="$(ls "$ANDROID_SDK_ROOT"/build-tools/*/apksigner | sort -V | tail -1)"
