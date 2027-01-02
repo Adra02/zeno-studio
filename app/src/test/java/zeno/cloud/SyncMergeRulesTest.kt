@@ -13,6 +13,13 @@ import org.junit.jupiter.api.Test
  */
 class SyncMergeRulesTest {
 
+    @Test fun nullServerNonDiventanoStringaNull() {
+        assertEquals("", cleanNullableSyncText(null))
+        assertEquals("", cleanNullableSyncText("null"))
+        assertEquals("", cleanNullableSyncText("  "))
+        assertEquals("testo", cleanNullableSyncText(" testo "))
+    }
+
     @Test fun puntatoreSpaiatoNormalizzatoPerRpc() {
         assertEquals("u/p/shared/beat-a.bin" to "abc", pairedStoragePointer("u/p/shared/beat-a.bin", "abc"))
         // The RPC rejects path-without-hash and hash-without-path alike.

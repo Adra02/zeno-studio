@@ -122,6 +122,7 @@ class ProjectStore(context: Context) {
         try {
             source.copyRecursively(destination, overwrite = false)
             destination.listFiles()?.filter { f ->
+                f.name == "beat.pcm" ||
                 f.name.endsWith(".undo") || f.name.endsWith(".redo") ||
                     f.name.endsWith(".bak.wav") || f.name.endsWith(".redo.wav") ||
                     f.name.endsWith(".undo.cuts") || f.name.endsWith(".redo.cuts") ||
@@ -326,19 +327,100 @@ class ProjectStore(context: Context) {
     /** Eliminazione accodata dopo gli autosave pendenti, con tombstone. */
     fun delete(id: String, onDone: (() -> Unit)? = null) {
         if (!validId(id)) { onDone?.invoke(); return }
-        runCatching {
-            val userId = zeno.cloud.SupabaseAuth(context, "app.zeno.studio://auth-callback").currentSession()?.userId
-            if (userId != null) zeno.cloud.SyncIdentityStore(context).markDeleted(userId, id)
-        }
         deleted += id
         saveExecutor.execute {
             runCatching {
                 val root = base.canonicalFile
                 val target = File(root, id).canonicalFile
-                if (target.parentFile == root) target.deleteRecursively()
+                if (target.parentFile == root) {
+                    val archived = moveToTrashArchive(id)
+                    check(archived) { "Cestino: copia di sicurezza non verificata" }
+                }
+            }
+            runCatching {
+                val userId = zeno.cloud.SupabaseAuth(context, "app.zeno.studio://auth-callback").currentSession()?.userId
+                if (userId != null) zeno.cloud.SyncIdentityStore(context).markDeleted(userId, id)
             }
             onDone?.invoke()
         }
+    }
+
+    data class TrashItem(val file: File, val title: String, val deletedAt: Long)
+
+    private fun trashDir(): File =
+        File(context.noBackupFilesDir, "zeno-trash").apply { mkdirs() }
+
+    /** Crea prima una copia verificata; originale cancellato solo dopo successo. */
+    private fun moveToTrashArchive(id: String): Boolean {
+        val source = dir(id)
+        val archive = File(trashDir(), "$id-${System.currentTimeMillis()}.zeno-trash.zip")
+        val ok = runCatching {
+            java.util.zip.ZipOutputStream(java.io.FileOutputStream(archive)).use { zip ->
+                source.listFiles()?.forEach { file ->
+                    if (!file.isFile) return@forEach
+                    val entry = java.util.zip.ZipEntry(file.name)
+                    zip.putNextEntry(entry)
+                    file.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+            }
+            archive.length() > 44
+        }.getOrDefault(false)
+        if (!ok) { archive.delete(); return false }
+        val root = base.canonicalFile
+        val target = File(root, id).canonicalFile
+        if (target.parentFile != root) { archive.delete(); return false }
+        if (!target.deleteRecursively()) { archive.delete(); return false }
+        return true
+    }
+
+    fun listTrash(): List<TrashItem> =
+        trashDir().listFiles()?.filter { it.isFile && it.name.endsWith(".zeno-trash.zip") }
+            ?.mapNotNull { file ->
+                val id = file.name.substringBeforeLast('-')
+                val deletedAt = file.name.substringAfterLast('-').substringBefore(".zeno-trash.zip").toLongOrNull()
+                    ?: file.lastModified()
+                val title = runCatching {
+                    java.util.zip.ZipInputStream(file.inputStream()).use { zip ->
+                        var entry = zip.nextEntry
+                        while (entry != null) {
+                            if (entry.name == "meta.properties") {
+                                val props = Properties()
+                                props.load(zip)
+                                return@use props.getProperty("title", "Progetto eliminato")
+                            }
+                            zip.closeEntry(); entry = zip.nextEntry
+                        }
+                        "Progetto eliminato"
+                    }
+                }.getOrDefault("Progetto eliminato")
+                TrashItem(file, title, deletedAt)
+            }?.sortedByDescending { it.deletedAt }.orEmpty()
+
+    fun restoreFromTrash(item: TrashItem): StudioProject {
+        val target = create()
+        val ok = runCatching {
+            java.util.zip.ZipInputStream(item.file.inputStream()).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    val name = entry.name.replace('\\', '/')
+                    if (!entry.isDirectory && name.isNotBlank() && '/' !in name &&
+                        name != "." && name != ".." &&
+                        (name == "meta.properties" || name == "lyrics.txt" ||
+                            name.matches(Regex("beat\\.(bin|pcm)|beat\\.bin|layer[0-7]\\.(wav|cuts)"))) {
+                        val dest = File(dir(target.id), name)
+                        dest.outputStream().use { zip.copyTo(it) }
+                    }
+                    zip.closeEntry(); entry = zip.nextEntry
+                }
+            }
+            load(target.id) != null
+        }.getOrDefault(false)
+        if (!ok) { delete(target.id); throw IllegalStateException("Cestino non leggibile") }
+        val restored = load(target.id)!!
+        deleted.remove(target.id)
+        item.file.delete()
+        return restored
     }
 
     // --- Checkpoint take: se l'app muore registrando (chiamata, batteria,

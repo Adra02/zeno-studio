@@ -96,8 +96,9 @@ class SupabaseAuth(private val context: Context, private val redirectUri: String
             )
             parseSession(response).also(vault::writeSession)
         } catch (e: SupabaseHttpException) {
-            // Only a definitive invalid/expired refresh token signs the user out. Offline, timeout,
-            // and server errors must not erase the only refresh token capable of recovering later.
+            // Offline, timeout, and server errors must not erase the refresh token.
+            // A 401 is definitive only for the refresh operation: the access
+            // session is not cleared while it is still unexpired.
             if (e.statusCode == 400 || e.statusCode == 401) {
                 vault.clearSession()
                 null

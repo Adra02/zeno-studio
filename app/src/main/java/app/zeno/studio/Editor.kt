@@ -855,7 +855,7 @@ fun EditorScreen(
         val frame = (fraction * dur * Logic.SAMPLE_RATE / 1000).toLong()
         // Tocco facile sul pezzo anche zoom-out: segmentNear sceglie il
         // più vicino; fuori da 1 s resta seek normale.
-        val tolerance = Logic.SAMPLE_RATE.toLong()
+        val tolerance = Logic.segmentSelectionToleranceFrames()
         val segment = Logic.segmentNear(segments, frame, tolerance)
         if (segment != null) {
             pendingDeleteSegment = Triple(layer, segment.start, segment.end)
@@ -1697,6 +1697,7 @@ fun EditorScreen(
             if (!compact && tab == 1) Text(
                 "Latenza monitor stimata ~${lat.estimatedMonitorMs.toInt()} ms (stima buffer)" +
                     " · cuffie cablate: ${if (lat.wiredHeadphones) "sì" else "no"}" +
+                    " · ${if (lat.bluetoothOutput) "Bluetooth attivo: calibrare spostamento e preferire cuffie cablate" else "uscita locale rilevata"}" +
                     " · underrun ${lat.underruns}",
                 color = Grey, fontSize = 11.sp,
                 modifier = Modifier.padding(horizontal = 16.dp),

@@ -214,6 +214,11 @@ internal fun storageMimeFallbacks(mime: String): List<String> =
 internal fun isContentAddressedPath(path: String, sha256: String): Boolean =
     sha256.isNotBlank() && path.contains(sha256)
 
+/** Pure testable cleanup for nullable server fields. */
+internal fun cleanNullableSyncText(value: String?): String =
+    value?.takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) }
+        ?.trim().orEmpty()
+
 /**
  * A cloud placeholder with no shared text and no usable beat is not a real
  * competing edit: without a local base it must not count as a conflict, or a
@@ -1169,17 +1174,22 @@ class SupabaseProjectSync(
         return all
     }
 
+    private fun JSONObject.cleanNullableString(key: String, fallback: String = ""): String =
+        if (isNull(key)) fallback else optString(key, fallback)
+            .takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) }
+            ?.trim()?.let { it } ?: fallback
+
     private fun JSONObject.toRemote() = RemoteProject(
-        id = getString("id"), title = optString("title", "Nuovo progetto"),
-        sharedText = optString("shared_text", ""), beatName = optString("beat_name", ""),
-        beatPath = optString("beat_path").takeIf { it.isNotBlank() },
-        beatSha256 = optString("beat_sha256").takeIf { it.isNotBlank() },
-        recSnapshotPath = optString("rec_snapshot_path").takeIf { it.isNotBlank() },
-        recSnapshotSha256 = optString("rec_snapshot_sha256").takeIf { it.isNotBlank() },
-        startSnapshotPath = optString("start_snapshot_path").takeIf { it.isNotBlank() },
-        startSnapshotSha256 = optString("start_snapshot_sha256").takeIf { it.isNotBlank() },
-        sharedHash = optString("shared_hash", ""), revision = optLong("revision", 0),
-        deleted = optBoolean("is_deleted", false), updatedAt = optString("updated_at", ""),
+        id = getString("id"), title = cleanNullableString("title", "Nuovo progetto"),
+        sharedText = cleanNullableString("shared_text"), beatName = cleanNullableString("beat_name"),
+        beatPath = cleanNullableString("beat_path").takeIf { it.isNotBlank() },
+        beatSha256 = cleanNullableString("beat_sha256").takeIf { it.isNotBlank() },
+        recSnapshotPath = cleanNullableString("rec_snapshot_path").takeIf { it.isNotBlank() },
+        recSnapshotSha256 = cleanNullableString("rec_snapshot_sha256").takeIf { it.isNotBlank() },
+        startSnapshotPath = cleanNullableString("start_snapshot_path").takeIf { it.isNotBlank() },
+        startSnapshotSha256 = cleanNullableString("start_snapshot_sha256").takeIf { it.isNotBlank() },
+        sharedHash = cleanNullableString("shared_hash"), revision = optLong("revision", 0),
+        deleted = optBoolean("is_deleted", false), updatedAt = cleanNullableString("updated_at"),
     )
 
     /**
